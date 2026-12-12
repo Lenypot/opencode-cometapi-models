@@ -3,8 +3,10 @@
 [![npm](https://img.shields.io/npm/v/opencode-cometapi-models.svg)](https://www.npmjs.com/package/opencode-cometapi-models)
 
 Add CometAPI model IDs and change their **context window** and **max output tokens**
-without editing `opencode.json`. Comes with a settings page in **OpenCode Desktop**
-(Настройки → CometAPI модели), plus chat tools for the TUI and code mode.
+without editing `opencode.json`. Comes with two settings pages in **OpenCode Desktop** —
+**Настройки → CometAPI модели** and **Настройки → CometAPI баланс** — plus chat tools for
+the TUI and code mode. The balance page shows account balance, daily spend, per-key usage
+and key limits from your CometAPI key.
 
 Works with any OpenAI-compatible CometAPI endpoint, and optionally with the
 Anthropic-format endpoint for Claude models.
@@ -74,6 +76,29 @@ To check an npm or Git source even while running a local copy, point the plugin 
   ],
 }
 ```
+
+## Balance dashboard
+
+Настройки → **CometAPI баланс** (or `/cometapi-balance` from the command palette) shows:
+
+- account balance in USD, total spend and total request count;
+- daily spend for the last 7, 30 or 90 days, with a bar chart;
+- spend and remaining limit for each API key;
+- the current key: name, unlimited flag, expiry date and model limits;
+- optional month stats: spend, top-ups, requests, success rate and balance forecast.
+
+The dashboard only needs the same API key the models use (`COMETAPI_API_KEY`). It calls
+CometAPI's balance query and `/api/usage/token`; the key stays in the server process and
+never reaches the window. The page is read-only: it cannot spend, top up or change keys.
+
+The month block additionally uses a personal access token (Console → Personal Settings,
+permission `usage:read`):
+
+```sh
+opencode service set env COMETAPI_ACCESS_TOKEN ...
+```
+
+Without it the rest of the dashboard still works. Reload OpenCode after adding the token.
 
 ## Add the provider manually
 
@@ -169,6 +194,7 @@ Pick one of these:
 **Desktop:** Настройки → **CometAPI модели**. Fill in the provider, model ID and
 optionally context/output tokens, then press «Сохранить». Saved models are listed below
 with their limits and a delete button; new IDs appear in `/models` right away.
+Настройки → **CometAPI баланс** opens the balance dashboard described above.
 
 **TUI / chat:** just ask, or call the tools:
 

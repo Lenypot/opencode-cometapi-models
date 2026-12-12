@@ -27,6 +27,105 @@ const emptySchema = {
   additionalProperties: false,
 } as const
 
+const balanceInputSchema = {
+  type: "object",
+  properties: { days: { type: "number" } },
+  additionalProperties: false,
+} as const
+
+const balanceKeySchema = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    unlimited: { type: "boolean" },
+    used: { type: "number" },
+    available: { type: "number" },
+    expiresAt: { type: "number" },
+    modelLimits: { type: "array", items: { type: "string" } },
+  },
+  required: ["name", "unlimited", "used", "available", "expiresAt", "modelLimits"],
+  additionalProperties: false,
+} as const
+
+const balanceStatsSchema = {
+  type: "object",
+  properties: {
+    available: { type: "boolean" },
+    monthUsage: { type: "number" },
+    monthTopup: { type: "number" },
+    monthRequests: { type: "number" },
+    successRate: { type: "number" },
+    predictedDays: { type: "number" },
+  },
+  required: ["available", "monthUsage", "monthTopup", "monthRequests", "successRate", "predictedDays"],
+  additionalProperties: false,
+} as const
+
+const balanceOutputSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    configured: { type: "boolean" },
+    message: { type: "string" },
+    fetchedAt: { type: "string" },
+    username: { type: "string" },
+    balance: { type: "number" },
+    totalUsed: { type: "number" },
+    requests: { type: "number" },
+    periodDays: { type: "number" },
+    periodUsed: { type: "number" },
+    periodRequests: { type: "number" },
+    key: balanceKeySchema,
+    keys: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          used: { type: "number" },
+          remaining: { type: "number" },
+        },
+        required: ["name", "used", "remaining"],
+        additionalProperties: false,
+      },
+    },
+    daily: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          date: { type: "string" },
+          used: { type: "number" },
+          requests: { type: "number" },
+        },
+        required: ["date", "used", "requests"],
+        additionalProperties: false,
+      },
+    },
+    stats: balanceStatsSchema,
+    warnings: { type: "array", items: { type: "string" } },
+  },
+  required: [
+    "ok",
+    "configured",
+    "message",
+    "fetchedAt",
+    "username",
+    "balance",
+    "totalUsed",
+    "requests",
+    "periodDays",
+    "periodUsed",
+    "periodRequests",
+    "key",
+    "keys",
+    "daily",
+    "stats",
+    "warnings",
+  ],
+  additionalProperties: false,
+} as const
+
 const setInputSchema = {
   type: "object",
   properties: {
@@ -104,6 +203,10 @@ export const Models = Rpc.define({
         required: ["registered", "added", "hasKey", "message"],
         additionalProperties: false,
       },
+    },
+    balance: {
+      input: balanceInputSchema,
+      output: balanceOutputSchema,
     },
   },
   events: {},

@@ -134,6 +134,83 @@ function fmt(value: number | undefined): string {
   return typeof value === "number" ? String(value) : "default"
 }
 
+const QUERY_URL = "https://query.cometapi.com/user/quota"
+const API_BASE = "https://api.cometapi.com"
+/** CometAPI reports key grants in quota units; 1 USD = 500 000 units. */
+const QUOTA_PER_USD = 500000
+const BALANCE_TIMEOUT = 15000
+
+/** Read a number from JSON without assuming it is already one. */
+function amount(value: unknown, fallback = 0): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value.replace(/[\s_,]/g, ""))
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return fallback
+}
+
+function round6(value: number): number {
+  return Math.round(value * 1e6) / 1e6
+}
+
+function dayString(date: Date): string {
+  return date.toISOString().slice(0, 10)
+}
+
+/** Never put the URL in an error: the balance query carries the API key in it. */
+async function fetchJSON(url: string, headers: Record<string, string>, label: string): Promise<any> {
+  let response: Response
+  try {
+    response = await fetch(url, {
+      headers: { accept: "application/json", ...headers },
+      signal: AbortSignal.timeout(BALANCE_TIMEOUT),
+    })
+  } catch (error) {
+    const name = error instanceof Error ? error.name : ""
+    throw new Error(`${label}: ${name === "TimeoutError" ? "истекло время ожидания" : "нет связи с CometAPI"}`)
+  }
+  if (!response.ok) throw new Error(`${label}: HTTP ${response.status}`)
+  try {
+    return await response.json()
+  } catch {
+    throw new Error(`${label}: некорректный ответ`)
+  }
+}
+
+/** Account stats need a personal access token; accept both header styles CometAPI uses. */
+async function fetchStats(token: string): Promise<any> {
+  const url = `${API_BASE}/api/user/self/stats`
+  let last = "токен отклонён"
+  for (const header of [`Bearer ${token}`, token]) {
+    try {
+      const response = await fetch(url, {
+        headers: { accept: "application/json", authorization: header },
+        signal: AbortSignal.timeout(BALANCE_TIMEOUT),
+      })
+      if (response.ok) return await response.json()
+      last = `HTTP ${response.status}`
+      if (response.status !== 401 && response.status !== 403) break
+    } catch (error) {
+      last = error instanceof Error && error.name === "TimeoutError" ? "истекло время ожидания" : "нет связи с CometAPI"
+    }
+  }
+  throw new Error(`Статистика: ${last}`)
+}
+
+function dailyRows(data: any): { date: string; used: number; requests: number }[] {
+  const raw = data?.daily_quota
+  if (!raw || typeof raw !== "object") return []
+  const days: { date: string; used: number; requests: number }[] = []
+  for (const [key, entries] of Object.entries(raw)) {
+    const list = Array.isArray(entries) ? entries : []
+    const used = list.reduce((sum: number, item: any) => sum + amount(item?.quota_used), 0)
+    const requests = list.reduce((sum: number, item: any) => sum + amount(item?.request_count), 0)
+    days.push({ date: String(key).slice(0, 10), used: round6(used), requests: Math.floor(requests) })
+  }
+  return days.sort((a, b) => a.date.localeCompare(b.date))
+}
+
 const PLUGIN_ID = "cometapi.model-manager"
 
 function pluginVersion(): string {
@@ -234,6 +311,14 @@ export default Plugin.define({
     const options = (ctx.options ?? {}) as Record<string, unknown>
     const apiKeyEnv = typeof options.apiKeyEnv === "string" && options.apiKeyEnv ? options.apiKeyEnv : "COMETAPI_API_KEY"
     const apiKey = (typeof options.apiKey === "string" && options.apiKey) || process.env[apiKeyEnv] || process.env.COMETAPI_API_KEY
+    const accessTokenEnv =
+      typeof options.accessTokenEnv === "string" && options.accessTokenEnv
+        ? options.accessTokenEnv
+        : "COMETAPI_ACCESS_TOKEN"
+    const accessToken =
+      (typeof options.accessToken === "string" && options.accessToken) ||
+      process.env[accessTokenEnv] ||
+      process.env.COMETAPI_ACCESS_TOKEN
     const openaiBaseURL =
       typeof options.baseURL === "string" && options.baseURL ? options.baseURL : DEFAULT_PROVIDERS[0].baseURL
     const anthropicBaseURL =
@@ -519,6 +604,139 @@ export default Plugin.define({
       }
     })
 
+    /**
+     * Account dashboard data. The balance query works with the API key alone; the
+     * monthly stats block additionally uses COMETAPI_ACCESS_TOKEN when it is set.
+     */
+    const loadBalance = async (input: unknown) => {
+      const days = Math.min(365, Math.max(1, Math.floor(amount(input, 30)) || 30))
+      const fetchedAt = new Date().toISOString()
+      let key = {
+        name: "",
+        unlimited: false,
+        used: 0,
+        available: -1,
+        expiresAt: 0,
+        modelLimits: [] as string[],
+      }
+      let stats = {
+        available: false,
+        monthUsage: 0,
+        monthTopup: 0,
+        monthRequests: 0,
+        successRate: 0,
+        predictedDays: 0,
+      }
+      let statsBalance: number | undefined
+      if (!apiKey) {
+        return {
+          ok: false,
+          configured: false,
+          message: `Ключ CometAPI не найден. Задайте ${apiKeyEnv} или options.apiKey.`,
+          fetchedAt,
+          username: "",
+          balance: 0,
+          totalUsed: 0,
+          requests: 0,
+          periodDays: days,
+          periodUsed: 0,
+          periodRequests: 0,
+          key,
+          keys: [] as { name: string; used: number; remaining: number }[],
+          daily: [] as { date: string; used: number; requests: number }[],
+          stats,
+          warnings: [] as string[],
+        }
+      }
+
+      const end = new Date()
+      const start = new Date(end.getTime() - (days - 1) * 86400000)
+      const query = (extra: Record<string, string> = {}) => {
+        const params = new URLSearchParams({ key: apiKey, ...extra })
+        return `${QUERY_URL}?${params.toString()}`
+      }
+      const statsTask = accessToken ? fetchStats(accessToken) : Promise.resolve(undefined)
+      const [summaryResult, dailyResult, keyResult, statsResult] = await Promise.allSettled([
+        fetchJSON(query(), {}, "Баланс"),
+        fetchJSON(query({ start_date: dayString(start), end_date: dayString(end) }), {}, "Расход по дням"),
+        fetchJSON(`${API_BASE}/api/usage/token`, { authorization: `Bearer ${apiKey}` }, "Ключ"),
+        statsTask,
+      ])
+
+      const warnings: string[] = []
+      const reason = (result: PromiseSettledResult<any>) =>
+        result.status === "rejected" ? (result.reason instanceof Error ? result.reason.message : String(result.reason)) : ""
+
+      const summary = summaryResult.status === "fulfilled" ? (summaryResult.value ?? {}) : {}
+
+      const daily = dailyResult.status === "fulfilled" ? dailyRows(dailyResult.value) : []
+      if (dailyResult.status === "rejected") warnings.push(reason(dailyResult))
+
+      const keys = (Array.isArray(summary.keys) ? summary.keys : [])
+        .map((item: any) => ({
+          name: String(item?.name ?? "без имени"),
+          used: round6(amount(item?.used_quota)),
+          remaining: round6(amount(item?.remain_quota, -1)),
+        }))
+        .sort((a: { used: number }, b: { used: number }) => b.used - a.used)
+
+      if (keyResult.status === "fulfilled") {
+        const data = keyResult.value?.data ?? {}
+        key = {
+          name: String(data.name ?? ""),
+          unlimited: Boolean(data.unlimited_quota),
+          used: round6(amount(data.total_used) / QUOTA_PER_USD),
+          available: data.total_available == null ? -1 : round6(amount(data.total_available) / QUOTA_PER_USD),
+          expiresAt: Math.floor(amount(data.expires_at)),
+          modelLimits: Object.entries(data.model_limits ?? {})
+            .filter(([, enabled]) => Boolean(enabled))
+            .map(([id]) => String(id)),
+        }
+      } else {
+        warnings.push(reason(keyResult))
+      }
+
+      if (accessToken) {
+        if (statsResult.status === "fulfilled" && statsResult.value?.data) {
+          const data = statsResult.value.data
+          const accountBalance = amount(data.balance, Number.NaN)
+          if (Number.isFinite(accountBalance)) statsBalance = accountBalance
+          stats = {
+            available: true,
+            monthUsage: round6(amount(data.month_usage)),
+            monthTopup: round6(amount(data.month_topup)),
+            monthRequests: Math.floor(amount(data.month_req_count)),
+            successRate: round6(amount(data.month_success_rate)),
+            predictedDays: round6(amount(data.predicted_days)),
+          }
+        } else if (statsResult.status === "rejected") {
+          warnings.push(reason(statsResult))
+        }
+      }
+
+      const periodUsed = round6(daily.reduce((sum, item) => sum + item.used, 0))
+      const periodRequests = daily.reduce((sum, item) => sum + item.requests, 0)
+
+      return {
+        ok: summaryResult.status === "fulfilled",
+        configured: true,
+        message: summaryResult.status === "fulfilled" ? "" : reason(summaryResult),
+        fetchedAt,
+        username: String(summary.username ?? ""),
+        balance: round6(statsBalance ?? amount(summary.total_quota)),
+        totalUsed: round6(amount(summary.total_used_quota)),
+        requests: Math.floor(amount(summary.request_count)),
+        periodDays: days,
+        periodUsed,
+        periodRequests,
+        key,
+        keys,
+        daily,
+        stats,
+        warnings,
+      }
+    }
+
     // RPC used by the settings page in OpenCode Desktop.
     await ctx.rpc.register(Models, {
       list: async () => ({ models: entries.map(dto) as any }),
@@ -531,6 +749,7 @@ export default Plugin.define({
         return { ok: true }
       },
       update: async () => checkUpdate(),
+      balance: async (input) => loadBalance(input?.days),
       provider: async () => {
         let registered = false
         try {

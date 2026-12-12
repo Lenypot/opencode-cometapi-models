@@ -101,6 +101,101 @@ const RPC = {
         additionalProperties: false,
       },
     },
+    balance: {
+      input: {
+        type: "object",
+        properties: { days: { type: "number" } },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          configured: { type: "boolean" },
+          message: { type: "string" },
+          fetchedAt: { type: "string" },
+          username: { type: "string" },
+          balance: { type: "number" },
+          totalUsed: { type: "number" },
+          requests: { type: "number" },
+          periodDays: { type: "number" },
+          periodUsed: { type: "number" },
+          periodRequests: { type: "number" },
+          key: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              unlimited: { type: "boolean" },
+              used: { type: "number" },
+              available: { type: "number" },
+              expiresAt: { type: "number" },
+              modelLimits: { type: "array", items: { type: "string" } },
+            },
+            required: ["name", "unlimited", "used", "available", "expiresAt", "modelLimits"],
+            additionalProperties: false,
+          },
+          keys: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                used: { type: "number" },
+                remaining: { type: "number" },
+              },
+              required: ["name", "used", "remaining"],
+              additionalProperties: false,
+            },
+          },
+          daily: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                date: { type: "string" },
+                used: { type: "number" },
+                requests: { type: "number" },
+              },
+              required: ["date", "used", "requests"],
+              additionalProperties: false,
+            },
+          },
+          stats: {
+            type: "object",
+            properties: {
+              available: { type: "boolean" },
+              monthUsage: { type: "number" },
+              monthTopup: { type: "number" },
+              monthRequests: { type: "number" },
+              successRate: { type: "number" },
+              predictedDays: { type: "number" },
+            },
+            required: ["available", "monthUsage", "monthTopup", "monthRequests", "successRate", "predictedDays"],
+            additionalProperties: false,
+          },
+          warnings: { type: "array", items: { type: "string" } },
+        },
+        required: [
+          "ok",
+          "configured",
+          "message",
+          "fetchedAt",
+          "username",
+          "balance",
+          "totalUsed",
+          "requests",
+          "periodDays",
+          "periodUsed",
+          "periodRequests",
+          "key",
+          "keys",
+          "daily",
+          "stats",
+          "warnings",
+        ],
+        additionalProperties: false,
+      },
+    },
   },
   events: {},
 }
@@ -132,6 +227,345 @@ function element(tag, css, text) {
   if (css) node.style.cssText = css
   if (text !== undefined) node.textContent = text
   return node
+}
+
+function money(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—"
+  const abs = Math.abs(value)
+  const precision = abs > 0 && abs < 0.01 ? 4 : 2
+  return "$" + value.toFixed(precision)
+}
+
+function count(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—"
+  return Math.round(value).toLocaleString("ru-RU")
+}
+
+function percent(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—"
+  return value.toFixed(1) + "%"
+}
+
+function dayLabel(value) {
+  const date = new Date(String(value) + "T00:00:00")
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })
+}
+
+function keyExpiry(seconds) {
+  if (!seconds) return "бессрочно"
+  return new Date(seconds * 1000).toLocaleDateString("ru-RU")
+}
+
+function balancePage(ctx) {
+  const ui = ctx.ui
+  const call = (method, input) => ctx.client.rpc(RPC)[method](input)
+
+  const [data, setData] = createSignal(null)
+  const [error, setError] = createSignal("")
+  const [loading, setLoading] = createSignal(false)
+  const [days, setDays] = createSignal(30)
+
+  const load = async (attempt = 0) => {
+    if (loading()) return
+    setLoading(true)
+    try {
+      const result = await call("balance", { days: days() })
+      setData(result)
+      setError("")
+      renderBody()
+    } catch (err) {
+      if (attempt < 8 && /unavailable/i.test(message(err))) {
+        setTimeout(() => void load(attempt + 1), 700)
+        return
+      }
+      setError(message(err))
+      renderBody()
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const valueNode = (text, tone, big) =>
+    element(
+      "div",
+      "font-size:" +
+        (big ? 20 : 14) +
+        "px;font-weight:600;font-variant-numeric:tabular-nums;" +
+        (tone ? "color:var(--v2-text-text-" + tone + ");" : ""),
+      text,
+    )
+
+  const infoRow = (id, title, description, value, tone, big) =>
+    createComponent(ui.SettingsRow, {
+      id,
+      title,
+      description,
+      children: valueNode(value, tone, big),
+    })
+
+  const chartBlock = (items) => {
+    const wrap = element("div", "display:flex;flex-direction:column;gap:6px;padding-top:6px")
+    if (!items.length) {
+      wrap.appendChild(element("div", "font-size:12.5px;opacity:.6", "Пока нет данных за этот период."))
+      return wrap
+    }
+    const max = Math.max(0.000001, ...items.map((item) => item.used))
+    const bars = element(
+      "div",
+      "display:flex;align-items:flex-end;gap:2px;height:96px;border-bottom:1px solid var(--v2-border-border-muted);padding-bottom:1px",
+    )
+    for (const item of items) {
+      const bar = element(
+        "div",
+        "flex:1;min-width:2px;border-radius:2px 2px 0 0;background:var(--v2-text-text-accent);opacity:.75;height:" +
+          Math.max(2, Math.round((item.used / max) * 100)) +
+          "%",
+      )
+      bar.title = item.date + ": " + money(item.used) + ", " + count(item.requests) + " запросов"
+      bars.appendChild(bar)
+    }
+    wrap.appendChild(bars)
+    const labels = element("div", "display:flex;justify-content:space-between;font-size:11px;opacity:.55")
+    labels.appendChild(element("span", "", dayLabel(items[0].date)))
+    if (items.length > 2) labels.appendChild(element("span", "", dayLabel(items[Math.floor(items.length / 2)].date)))
+    labels.appendChild(element("span", "", dayLabel(items[items.length - 1].date)))
+    wrap.appendChild(labels)
+    return wrap
+  }
+
+  const body = element("div", "display:flex;flex-direction:column;gap:24px")
+
+  const renderBody = () => {
+    const info = data()
+    const failure = error()
+    body.textContent = ""
+
+    if (!info) {
+      const rows = element("div")
+      if (failure) {
+        rows.appendChild(infoRow("cometapi-balance-error", "Не удалось загрузить", failure, "—", "danger"))
+      } else {
+        rows.appendChild(
+          createComponent(ui.SettingsRow, {
+            id: "cometapi-balance-loading",
+            title: "Загружаю данные CometAPI",
+            children: createComponent(ui.Loader, { size: "small" }),
+          }),
+        )
+      }
+      body.appendChild(createComponent(ui.SettingsSection, { children: rows }))
+      return
+    }
+
+    if (!info.configured) {
+      const rows = element("div")
+      rows.appendChild(
+        createComponent(ui.SettingsRow, {
+          id: "cometapi-balance-setup",
+          title: "Нужен ключ CometAPI",
+          description: info.message,
+          children: createComponent(ui.Button, {
+            size: "small",
+            onClick: () => void load(),
+            children: "Проверить снова",
+          }),
+        }),
+      )
+      body.appendChild(createComponent(ui.SettingsSection, { title: "Подключение", children: rows }))
+      return
+    }
+
+    const accountRows = element("div")
+    accountRows.appendChild(
+      infoRow("cometapi-balance-amount", "Баланс", "Доступные средства на аккаунте", money(info.balance), "accent", true),
+    )
+    accountRows.appendChild(
+      infoRow("cometapi-balance-spent", "Израсходовано всего", "С момента регистрации", money(info.totalUsed)),
+    )
+    accountRows.appendChild(
+      infoRow("cometapi-balance-requests", "Запросов всего", "За всё время", count(info.requests)),
+    )
+    if (info.username) {
+      accountRows.appendChild(infoRow("cometapi-balance-user", "Аккаунт", "", info.username))
+    }
+    accountRows.appendChild(
+      infoRow(
+        "cometapi-balance-period",
+        "За " + info.periodDays + " дн.",
+        "Среднее в день " + money(info.periodUsed / Math.max(1, info.periodDays)),
+        money(info.periodUsed) + " · " + count(info.periodRequests) + " запросов",
+      ),
+    )
+    body.appendChild(createComponent(ui.SettingsSection, { title: "Аккаунт", children: accountRows }))
+
+    const chartRows = element("div")
+    chartRows.appendChild(
+      createComponent(ui.SettingsRow, {
+        id: "cometapi-balance-chart",
+        title: "Расход по дням",
+        description: chartBlock(info.daily || []),
+      }),
+    )
+    body.appendChild(createComponent(ui.SettingsSection, { title: "Динамика", children: chartRows }))
+
+    if (info.keys && info.keys.length) {
+      const keyRows = element("div")
+      info.keys.forEach((item, index) => {
+        const id = "cometapi-balance-key-" + index + "-" + String(item.name).replace(/[^a-zA-Z0-9_-]+/g, "-")
+        keyRows.appendChild(
+          createComponent(ui.SettingsRow, {
+            id,
+            title: item.name,
+            description:
+              "Израсходовано " +
+              money(item.used) +
+              " · " +
+              (item.remaining < 0 ? "лимит не задан" : "остаток " + money(item.remaining)),
+          }),
+        )
+      })
+      body.appendChild(createComponent(ui.SettingsSection, { title: "API-ключи", children: keyRows }))
+    }
+
+    const currentRows = element("div")
+    currentRows.appendChild(
+      infoRow("cometapi-balance-key-name", "Имя ключа", "Ключ, которым плагин ходит в CometAPI", info.key.name || "—"),
+    )
+    currentRows.appendChild(
+      infoRow(
+        "cometapi-balance-key-limit",
+        "Лимит ключа",
+        info.key.unlimited ? "В консоли CometAPI лимит не задан" : "Настроен в консоли CometAPI",
+        info.key.unlimited ? "∞" : info.key.available < 0 ? "—" : money(info.key.available),
+        info.key.unlimited ? undefined : info.key.available <= 0 ? "danger" : undefined,
+      ),
+    )
+    currentRows.appendChild(
+      infoRow("cometapi-balance-key-used", "Расход ключа", "По данным /api/usage/token", money(info.key.used)),
+    )
+    currentRows.appendChild(
+      createComponent(ui.SettingsRow, {
+        id: "cometapi-balance-key-models",
+        title: "Модельные лимиты",
+        description: info.key.modelLimits.length ? info.key.modelLimits.join(", ") : "без ограничений",
+      }),
+    )
+    currentRows.appendChild(
+      infoRow("cometapi-balance-key-expiry", "Срок действия", "", keyExpiry(info.key.expiresAt)),
+    )
+    body.appendChild(createComponent(ui.SettingsSection, { title: "Текущий ключ", children: currentRows }))
+
+    const monthRows = element("div")
+    if (info.stats.available) {
+      monthRows.appendChild(infoRow("cometapi-balance-month-usage", "Израсходовано за месяц", "", money(info.stats.monthUsage)))
+      monthRows.appendChild(infoRow("cometapi-balance-month-topup", "Пополнено за месяц", "", money(info.stats.monthTopup)))
+      monthRows.appendChild(
+        infoRow("cometapi-balance-month-requests", "Запросов за месяц", "", count(info.stats.monthRequests)),
+      )
+      monthRows.appendChild(
+        infoRow("cometapi-balance-month-success", "Успешность за месяц", "", percent(info.stats.successRate)),
+      )
+      if (info.stats.predictedDays > 0) {
+        monthRows.appendChild(
+          infoRow(
+            "cometapi-balance-month-forecast",
+            "Прогноз баланса",
+            "При текущем расходе",
+            "~" + count(info.stats.predictedDays) + " дн.",
+          ),
+        )
+      }
+    } else {
+      monthRows.appendChild(
+        createComponent(ui.SettingsRow, {
+          id: "cometapi-balance-access-token",
+          title: "Расширенная статистика",
+          description:
+            "Задайте COMETAPI_ACCESS_TOKEN (Console → Personal Settings, право usage:read), чтобы видеть расход, пополнения и успешность за месяц.",
+          children: createComponent(ui.Button, {
+            size: "small",
+            onClick: () => ctx.system.openExternal("https://www.cometapi.com/console/personal"),
+            children: "Настройки",
+          }),
+        }),
+      )
+    }
+    body.appendChild(createComponent(ui.SettingsSection, { title: "Месяц", children: monthRows }))
+
+    const statusBox = element("div", "display:flex;flex-direction:column;gap:4px;font-size:12px;opacity:.6")
+    statusBox.appendChild(
+      element(
+        "div",
+        "",
+        "Обновлено " +
+          new Date(info.fetchedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) +
+          " · данные CometAPI за " +
+          info.periodDays +
+          " дн.",
+      ),
+    )
+    if (!info.ok && info.message) {
+      statusBox.appendChild(element("div", "color:var(--v2-state-fg-danger)", info.message))
+    }
+    for (const warning of info.warnings || []) {
+      statusBox.appendChild(element("div", "color:var(--v2-state-fg-warning)", warning))
+    }
+    body.appendChild(statusBox)
+  }
+
+  renderBody()
+  void load()
+
+  const actions = element("div", "display:flex;align-items:center;gap:8px;flex-wrap:wrap")
+  actions.appendChild(
+    createComponent(ui.Select, {
+      label: "Период",
+      options: [
+        { value: "7", label: "7 дней" },
+        { value: "30", label: "30 дней" },
+        { value: "90", label: "90 дней" },
+      ],
+      get value() {
+        return String(days())
+      },
+      onChange: (value) => {
+        const next = Number(value) || 30
+        if (next === days()) return
+        setDays(next)
+        void load()
+      },
+    }),
+  )
+  actions.appendChild(
+    createComponent(ui.Button, {
+      size: "small",
+      variant: "neutral",
+      icon: "refresh",
+      get busy() {
+        return loading()
+      },
+      onClick: () => void load(),
+      children: "Обновить",
+    }),
+  )
+  actions.appendChild(
+    createComponent(ui.Button, {
+      size: "small",
+      variant: "ghost",
+      icon: "square-arrow-top-right",
+      onClick: () => ctx.system.openExternal("https://www.cometapi.com/console"),
+      children: "Консоль",
+    }),
+  )
+
+  return createComponent(ui.SettingsLayout, {
+    title: "CometAPI баланс",
+    description:
+      "Баланс аккаунта, расход по дням и состояние API-ключа. Данные читаются с CometAPI по ключу плагина.",
+    actions,
+    children: body,
+  })
 }
 
 function page(ctx) {
@@ -554,7 +988,22 @@ function page(ctx) {
     }),
   })
 
+  const balanceSection = createComponent(ui.SettingsSection, {
+    title: "Баланс",
+    children: createComponent(ui.SettingsRow, {
+      id: "cometapi-balance-open",
+      title: "Баланс и расход CometAPI",
+      description: "Баланс аккаунта, расход по дням и состояние API-ключа",
+      children: createComponent(ui.Button, {
+        size: "small",
+        onClick: () => ctx.layout.settings("cometapi-balance"),
+        children: "Открыть",
+      }),
+    }),
+  })
+
   const body = element("div", "display:flex;flex-direction:column;gap:32px")
+  body.appendChild(balanceSection)
   body.appendChild(providerSection)
   body.appendChild(addSection)
   body.appendChild(savedBlock)
@@ -588,6 +1037,43 @@ function setup(ctx) {
       },
     ],
     render: () => page(ctx),
+  }))
+
+  ctx.add(gui.SettingsPage, () => ({
+    id: "cometapi-balance",
+    icon: "credit-card",
+    title: "CometAPI баланс",
+    entries: [
+      {
+        id: "balance",
+        title: "Баланс CometAPI",
+        description: "Баланс аккаунта, расход и запросы",
+        keywords: "cometapi баланс расход деньги кредиты dashboard",
+      },
+      {
+        id: "usage",
+        title: "Расход CometAPI по дням",
+        description: "График за 7, 30 или 90 дней",
+        keywords: "cometapi расход траты график статистика usage",
+      },
+      {
+        id: "keys",
+        title: "API-ключи CometAPI",
+        description: "Расход по ключам, лимиты и срок действия",
+        keywords: "cometapi ключ api key лимит срок",
+      },
+    ],
+    render: () => balancePage(ctx),
+  }))
+
+  ctx.add(gui.Command, () => ({
+    id: "balance",
+    title: "CometAPI: баланс и расход",
+    description: "Открыть дашборд баланса CometAPI",
+    keywords: "cometapi баланс расход ключ dashboard",
+    section: "navigation",
+    slash: { name: "cometapi-balance" },
+    run: () => ctx.layout.settings("cometapi-balance"),
   }))
 }
 
