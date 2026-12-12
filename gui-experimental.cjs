@@ -514,8 +514,7 @@ function balancePage(ctx) {
 
   void load()
 
-  const actions = element("div", "display:flex;align-items:center;gap:8px;flex-wrap:wrap")
-  actions.appendChild(
+  const actions = [
     createComponent(ui.Select, {
       label: "Период",
       options: [
@@ -533,8 +532,6 @@ function balancePage(ctx) {
         void load()
       },
     }),
-  )
-  actions.appendChild(
     createComponent(ui.Button, {
       size: "small",
       variant: "neutral",
@@ -545,8 +542,6 @@ function balancePage(ctx) {
       onClick: () => void load(),
       children: "Обновить",
     }),
-  )
-  actions.appendChild(
     createComponent(ui.Button, {
       size: "small",
       variant: "ghost",
@@ -554,7 +549,7 @@ function balancePage(ctx) {
       onClick: () => ctx.system.openExternal("https://www.cometapi.com/console"),
       children: "Консоль",
     }),
-  )
+  ]
 
   return createComponent(ui.SettingsLayout, {
     title: "CometAPI баланс",
