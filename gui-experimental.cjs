@@ -273,14 +273,12 @@ function balancePage(ctx) {
       const result = await call("balance", { days: days() })
       setData(result)
       setError("")
-      renderBody()
     } catch (err) {
       if (attempt < 8 && /unavailable/i.test(message(err))) {
         setTimeout(() => void load(attempt + 1), 700)
         return
       }
       setError(message(err))
-      renderBody()
     } finally {
       setLoading(false)
     }
@@ -336,7 +334,7 @@ function balancePage(ctx) {
 
   const body = element("div", "display:flex;flex-direction:column;gap:24px")
 
-  const renderBody = () => {
+  createEffect(() => {
     const info = data()
     const failure = error()
     body.textContent = ""
@@ -512,9 +510,8 @@ function balancePage(ctx) {
       statusBox.appendChild(element("div", "color:var(--v2-state-fg-warning)", warning))
     }
     body.appendChild(statusBox)
-  }
+  })
 
-  renderBody()
   void load()
 
   const actions = element("div", "display:flex;align-items:center;gap:8px;flex-wrap:wrap")
