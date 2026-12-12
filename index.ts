@@ -1,0 +1,633 @@
+import { Model, Plugin, Provider } from "@opencode/plugin"
+import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
+import { Models } from "./rpc"
+
+/**
+ * CometAPI model manager for OpenCode.
+ *
+ * Adds model IDs and changes their context / output token limits from a settings
+ * page in OpenCode Desktop, or from chat. The list lives in a JSON file in the
+ * OpenCode config directory, so it survives plugin updates and can be copied to
+ * another machine.
+ *
+ * The plugin also registers the CometAPI providers itself when they are not in
+ * opencode.json and an API key is available in the environment. That makes a
+ * fresh machine work with one variable: COMETAPI_API_KEY.
+ */
+
+type Entry = {
+  provider?: string
+  id: string
+  modelID?: string
+  name?: string
+  context?: number
+  output?: number
+}
+
+type ProviderSpec = {
+  id: string
+  name: string
+  package: string
+  baseURL: string
+}
+
+const LEGACY_STORAGE_KEY = "custom-models"
+const DEFAULT_PROVIDER = "cometapi"
+
+const DEFAULT_PROVIDERS: readonly ProviderSpec[] = [
+  {
+    id: "cometapi",
+    name: "CometAPI",
+    package: "@opencode/ai/providers/openai-compatible",
+    baseURL: "https://api.cometapi.com/v1",
+  },
+  {
+    id: "cometapi-claude",
+    name: "CometAPI (Anthropic)",
+    package: "@opencode/ai/providers/anthropic-compatible",
+    baseURL: "https://api.cometapi.com",
+  },
+]
+
+function configDir(): string {
+  const root = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+  return join(root, "opencode")
+}
+
+const STORE = join(configDir(), "cometapi-models.json")
+const LEGACY_STORE = fileURLToPath(new URL("./models.json", import.meta.url))
+
+function clean(entry: Entry): Entry {
+  const out: Entry = { id: String(entry.id).trim() }
+  if (entry.provider) out.provider = String(entry.provider)
+  if (entry.modelID) out.modelID = String(entry.modelID)
+  if (entry.name) out.name = String(entry.name)
+  if (typeof entry.context === "number") out.context = entry.context
+  if (typeof entry.output === "number") out.output = entry.output
+  return out
+}
+
+function sanitize(value: unknown): Entry[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item) => item && typeof item.id === "string" && item.id.trim() !== "")
+    .map((item: any) => clean(item))
+}
+
+function read(file: string): Entry[] {
+  try {
+    const text = readFileSync(file, "utf8").replace(/^\uFEFF/, "")
+    return sanitize(JSON.parse(text))
+  } catch {
+    return []
+  }
+}
+
+function write(file: string, entries: Entry[]) {
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify(entries.map(clean), null, 2))
+  // Rename is atomic, so another window watching the file never reads a half-written list.
+  renameSync(tmp, file)
+}
+
+function same(a: Entry[], b: Entry[]) {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+function merge(base: Entry[], extra: Entry[]) {
+  const out = [...base]
+  for (const entry of extra) {
+    const providerID = entry.provider ?? DEFAULT_PROVIDER
+    const found = out.findIndex((item) => (item.provider ?? DEFAULT_PROVIDER) === providerID && item.id === entry.id)
+    if (found === -1) out.push(entry)
+    else out[found] = { ...out[found], ...entry }
+  }
+  return out
+}
+
+function dto(entry: Entry) {
+  const out: Record<string, string | number> = {
+    provider: entry.provider ?? DEFAULT_PROVIDER,
+    id: entry.id,
+    modelID: entry.modelID ?? entry.id,
+  }
+  if (entry.name) out.name = entry.name
+  if (typeof entry.context === "number") out.context = entry.context
+  if (typeof entry.output === "number") out.output = entry.output
+  return out
+}
+
+function num(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.floor(value)
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value.replace(/[\s_,]/g, ""))
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed)
+  }
+  return undefined
+}
+
+function fmt(value: number | undefined): string {
+  return typeof value === "number" ? String(value) : "default"
+}
+
+const PLUGIN_ID = "cometapi.model-manager"
+
+function pluginVersion(): string {
+  try {
+    const file = new URL("./package.json", import.meta.url)
+    const parsed = JSON.parse(readFileSync(file, "utf8"))
+    return typeof parsed.version === "string" ? parsed.version : "0.0.0"
+  } catch {
+    return "0.0.0"
+  }
+}
+
+function compareVersions(a: string, b: string): number {
+  const left = a.replace(/^v/, "").split(".").map((part) => parseInt(part, 10) || 0)
+  const right = b.replace(/^v/, "").split(".").map((part) => parseInt(part, 10) || 0)
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+function packageName(target: string): string {
+  const match = target.match(/^((?:@[^/]+\/)?[^@]+)(?:@.*)?$/)
+  return match ? match[1] : target
+}
+
+function gitRepo(target: string): { owner: string; repo: string; ref: string } | undefined {
+  let rest = target.replace(/^git\+/, "").replace(/^github:/, "https://github.com/")
+  const hash = rest.indexOf("#")
+  const ref = hash >= 0 ? rest.slice(hash + 1) || "HEAD" : "HEAD"
+  rest = (hash >= 0 ? rest.slice(0, hash) : rest).replace(/::path:.*$/, "").replace(/\.git$/, "")
+  const parts = rest.replace(/^https?:\/\//, "").split("/")
+  const owner = parts[1]
+  const repo = parts[2]
+  if (!owner || !repo) return undefined
+  return { owner, repo, ref }
+}
+
+/** Remove `//` and block comments without touching URLs inside strings. */
+function stripJsonComments(text: string): string {
+  let out = ""
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]
+    const next = text[i + 1]
+    if (inString) {
+      out += char
+      if (escaped) escaped = false
+      else if (char === "\\") escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') {
+      inString = true
+      out += char
+      continue
+    }
+    if (char === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i += 1
+      out += "\n"
+      continue
+    }
+    if (char === "/" && next === "*") {
+      i += 2
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1
+      i += 1
+      continue
+    }
+    out += char
+  }
+  return out
+}
+
+function providerIDsInConfig(files: readonly string[]): Set<string> {
+  const ids = new Set<string>()
+  for (const file of files) {
+    try {
+      const text = stripJsonComments(readFileSync(file, "utf8").replace(/^\uFEFF/, ""))
+      const parsed = JSON.parse(text)
+      const providers = parsed?.providers
+      if (providers && typeof providers === "object") {
+        for (const key of Object.keys(providers)) ids.add(key)
+      }
+    } catch {
+      // Missing or unparsable config: nothing to learn from it.
+    }
+  }
+  return ids
+}
+
+
+
+export default Plugin.define({
+  id: "cometapi.model-manager",
+  async setup(ctx) {
+    const options = (ctx.options ?? {}) as Record<string, unknown>
+    const apiKeyEnv = typeof options.apiKeyEnv === "string" && options.apiKeyEnv ? options.apiKeyEnv : "COMETAPI_API_KEY"
+    const apiKey = (typeof options.apiKey === "string" && options.apiKey) || process.env[apiKeyEnv] || process.env.COMETAPI_API_KEY
+    const openaiBaseURL =
+      typeof options.baseURL === "string" && options.baseURL ? options.baseURL : DEFAULT_PROVIDERS[0].baseURL
+    const anthropicBaseURL =
+      typeof options.anthropicBaseURL === "string" && options.anthropicBaseURL
+        ? options.anthropicBaseURL
+        : DEFAULT_PROVIDERS[1].baseURL
+    const providers: ProviderSpec[] = [
+      { ...DEFAULT_PROVIDERS[0], baseURL: openaiBaseURL },
+      { ...DEFAULT_PROVIDERS[1], baseURL: anthropicBaseURL },
+    ]
+
+    // Register the CometAPI providers when the config does not define them, so a
+    // fresh machine works without editing the config. The key comes from the
+    // environment or plugin options when it is set.
+    const configFiles = [
+      join(configDir(), "opencode.json"),
+      join(configDir(), "opencode.jsonc"),
+      join(ctx.location.directory, "opencode.json"),
+      join(ctx.location.directory, "opencode.jsonc"),
+      join(ctx.location.directory, ".opencode", "opencode.json"),
+      join(ctx.location.directory, ".opencode", "opencode.jsonc"),
+    ]
+    const configuredProviders = providerIDsInConfig(configFiles)
+    let addedByPlugin = false
+    await ctx.provider.transform((editor) => {
+      for (const provider of providers) {
+        if (configuredProviders.has(provider.id)) continue
+        if (editor.get(provider.id)) continue
+        addedByPlugin = true
+        editor.add({
+          info: {
+            ...Provider.Info.empty(Provider.ID.make(provider.id)),
+            name: provider.name,
+            activation: "enabled",
+            package: provider.package,
+            settings: apiKey ? { baseURL: provider.baseURL, apiKey } : { baseURL: provider.baseURL },
+          } as any,
+          models: [],
+        })
+      }
+    })
+
+    let entries: Entry[] = read(STORE)
+
+    // Older versions kept the list beside the plugin or in location-scoped plugin
+    // storage. Import both once, then keep everything in the config directory.
+    if (entries.length === 0 && existsSync(LEGACY_STORE)) {
+      const legacy = read(LEGACY_STORE)
+      if (legacy.length > 0) {
+        entries = legacy
+        write(STORE, entries)
+      }
+    }
+    try {
+      const legacy = sanitize(await ctx.storage.get(LEGACY_STORAGE_KEY))
+      if (legacy.length > 0) {
+        const merged = merge(entries, legacy)
+        if (!same(merged, entries)) {
+          entries = merged
+          write(STORE, entries)
+        }
+        await ctx.storage.set(LEGACY_STORAGE_KEY, [] as any)
+      }
+    } catch (error) {
+      console.error("[cometapi-models] legacy migration failed", error)
+    }
+
+    const groups = () => {
+      const map = new Map<string, Entry[]>()
+      for (const entry of entries) {
+        const providerID = entry.provider ?? DEFAULT_PROVIDER
+        const list = map.get(providerID) ?? []
+        list.push(entry)
+        map.set(providerID, list)
+      }
+      return map
+    }
+
+    const persist = () => {
+      write(STORE, entries)
+    }
+
+    const reload = async () => {
+      try {
+        await ctx.provider.reload()
+        await ctx.model.reload()
+      } catch (error) {
+        console.error("[cometapi-models] reload failed", error)
+      }
+    }
+
+    // Other windows and locations keep their own plugin instance: watch the file
+    // so a model added anywhere shows up in every model picker.
+    watchFile(STORE, { interval: 1000 }, () => {
+      const next = read(STORE)
+      if (same(next, entries)) return
+      entries = next
+      void reload()
+    })
+
+    const apply = async () => {
+      persist()
+      await reload()
+    }
+
+    /** Add or update one entry. Shared by the settings page and the agent tools. */
+    const upsert = async (input: any) => {
+      const id = String(input?.id ?? "").trim()
+      if (!id) throw new Error("id is required")
+      const providerID = String(input?.provider ?? DEFAULT_PROVIDER).trim() || DEFAULT_PROVIDER
+      const existing = entries.find(
+        (entry) => (entry.provider ?? DEFAULT_PROVIDER) === providerID && entry.id === id,
+      )
+      const target: Entry = existing ?? { provider: providerID, id }
+      if (!existing) entries.push(target)
+      target.provider = providerID
+      if (typeof input?.modelID === "string" && input.modelID.trim()) target.modelID = input.modelID.trim()
+      if (typeof input?.name === "string" && input.name.trim()) target.name = input.name.trim()
+      const context = num(input?.context)
+      const output = num(input?.output)
+      if (context !== undefined) target.context = context
+      if (output !== undefined) target.output = output
+      await apply()
+      return target
+    }
+
+    const drop = async (input: any) => {
+      const id = String(input?.id ?? "").trim()
+      const providerID = String(input?.provider ?? DEFAULT_PROVIDER).trim() || DEFAULT_PROVIDER
+      const index = entries.findIndex(
+        (entry) => (entry.provider ?? DEFAULT_PROVIDER) === providerID && entry.id === id,
+      )
+      if (index === -1) return false
+      entries.splice(index, 1)
+      await apply()
+      return true
+    }
+
+    const currentVersion = pluginVersion()
+    const configuredTarget =
+      typeof (options.update as any)?.target === "string" ? String((options.update as any).target).trim() : ""
+
+    const updateTarget = async (): Promise<string | undefined> => {
+      if (configuredTarget) return configuredTarget
+      try {
+        const response: any = await ctx.plugin.list()
+        const list = Array.isArray(response) ? response : (response?.data ?? [])
+        const self = list.find((item: any) => item?.id === PLUGIN_ID)
+        const source = self?.source
+        if (source?.type === "package" && typeof source.target === "string") return source.target
+      } catch (error) {
+        console.error("[cometapi-models] plugin.list failed", error)
+      }
+      return undefined
+    }
+
+    const checkUpdate = async () => {
+      const own = await updateTarget()
+      if (!own) {
+        return {
+          source: "local",
+          target: "",
+          version: currentVersion,
+          latest: "",
+          available: false,
+          detail: `Локальная установка ${currentVersion}. Автообновление работает для пакета из npm или git-репозитория.`,
+        }
+      }
+      if (/^(github:|git\+|https?:\/\/.*\.git)/i.test(own)) {
+        const repo = gitRepo(own)
+        if (!repo) {
+          return {
+            source: "git",
+            target: own,
+            version: currentVersion,
+            latest: "",
+            available: false,
+            detail: "Не удалось разобрать адрес git-репозитория.",
+          }
+        }
+        try {
+          const response = await fetch(
+            `https://api.github.com/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(repo.ref)}`,
+            { headers: { accept: "application/vnd.github+json", "user-agent": "opencode-cometapi-models" } },
+          )
+          if (!response.ok) {
+            return {
+              source: "git",
+              target: own,
+              version: currentVersion,
+              latest: "",
+              available: false,
+              detail: `GitHub вернул ${response.status}: проверьте адрес репозитория.`,
+            }
+          }
+          const data: any = await response.json()
+          const sha = String(data?.sha ?? "").slice(0, 7)
+          const date = String(data?.commit?.committer?.date ?? "").slice(0, 10)
+          return {
+            source: "git",
+            target: own,
+            version: currentVersion,
+            latest: sha,
+            available: false,
+            detail: `Последний коммит ${sha}${date ? " от " + date : ""}. OpenCode обновит плагин по кнопке «Обновить».`,
+          }
+        } catch (error) {
+          return {
+            source: "git",
+            target: own,
+            version: currentVersion,
+            latest: "",
+            available: false,
+            detail: `Не удалось проверить git: ${error instanceof Error ? error.message : String(error)}`,
+          }
+        }
+      }
+      const name = packageName(own)
+      try {
+        const response = await fetch(
+          `https://registry.npmjs.org/${encodeURIComponent(name).replace("%2F", "/")}/latest`,
+          { headers: { accept: "application/json" } },
+        )
+        if (!response.ok) {
+          return {
+            source: "npm",
+            target: own,
+            version: currentVersion,
+            latest: "",
+            available: false,
+            detail: `npm вернул ${response.status}: пакет ${name} ещё не опубликован?`,
+          }
+        }
+        const data: any = await response.json()
+        const latest = String(data?.version ?? "")
+        const available = latest !== "" && compareVersions(latest, currentVersion) > 0
+        return {
+          source: "npm",
+          target: own,
+          version: currentVersion,
+          latest,
+          available,
+          detail: available
+            ? `Доступна версия ${latest} (у вас ${currentVersion}). Нажмите «Обновить».`
+            : `Установлена последняя версия ${currentVersion}.`,
+        }
+      } catch (error) {
+        return {
+          source: "npm",
+          target: own,
+          version: currentVersion,
+          latest: "",
+          available: false,
+          detail: `Не удалось проверить npm: ${error instanceof Error ? error.message : String(error)}`,
+        }
+      }
+    }
+
+    await ctx.model.transform((editor) => {
+      for (const [providerID, list] of groups()) {
+        for (const entry of list) {
+          const context = typeof entry.context === "number" ? entry.context : undefined
+          const output = typeof entry.output === "number" ? entry.output : undefined
+          const model = editor.get(providerID, entry.id) as any
+          if (model) {
+            if (entry.name) model.name = entry.name
+            if (entry.modelID) model.modelID = Model.ID.make(entry.modelID)
+            if (!model.limit) model.limit = {}
+            if (context !== undefined) model.limit.context = context
+            if (output !== undefined) model.limit.output = output
+            continue
+          }
+          // New model: an update on a missing ID creates it under an available provider.
+          editor.update(providerID, entry.id, (draft: any) => {
+            draft.modelID = Model.ID.make(entry.modelID ?? entry.id)
+            draft.name = entry.name ?? entry.id
+            draft.enabled = true
+            if (!draft.limit) draft.limit = {}
+            if (context !== undefined) draft.limit.context = context
+            if (output !== undefined) draft.limit.output = output
+          })
+        }
+      }
+    })
+
+    // RPC used by the settings page in OpenCode Desktop.
+    await ctx.rpc.register(Models, {
+      list: async () => ({ models: entries.map(dto) as any }),
+      set: async (input) => {
+        await upsert(input)
+        return { ok: true }
+      },
+      remove: async (input) => {
+        await drop(input)
+        return { ok: true }
+      },
+      update: async () => checkUpdate(),
+      provider: async () => {
+        let registered = false
+        try {
+          const response: any = await ctx.provider.list()
+          const list = Array.isArray(response) ? response : (response?.data ?? [])
+          registered = list.some((item: any) => item?.id === "cometapi")
+        } catch {
+          registered = false
+        }
+        const message = addedByPlugin
+          ? apiKey
+            ? `Провайдер cometapi добавлен плагином, ключ из ${apiKeyEnv}.`
+            : `Провайдер cometapi добавлен плагином, но ключ не найден. Задайте ${apiKeyEnv} или опишите провайдера в opencode.json.`
+          : registered
+            ? "Провайдер cometapi задан в opencode.json."
+            : "Провайдер cometapi не зарегистрирован."
+        return { registered, added: addedByPlugin, hasKey: Boolean(apiKey), message }
+      },
+    })
+
+    await ctx.tool.transform((editor) => {
+      editor.namespace({
+        name: "models",
+        description: "Add custom CometAPI model IDs and change their context or output token limits.",
+      })
+
+      editor.add({
+        name: "set",
+        description:
+          "Add a model ID to a provider or update its context window and output token limit. " +
+          "Use it whenever the user asks to add a model, change context tokens, change max output tokens, or rename a model. " +
+          "Provider defaults to cometapi; use cometapi-claude for the Anthropic-format provider. " +
+          "Existing models from opencode.json can be updated the same way.",
+        input: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "Model ID as used in OpenCode, for example deepseek-v4.1-flash" },
+            provider: { type: "string", description: "Provider ID. Defaults to cometapi" },
+            modelID: { type: "string", description: "Model ID sent to the API when it differs from id" },
+            name: { type: "string", description: "Display name" },
+            context: { type: "number", description: "Context window in tokens" },
+            output: { type: "number", description: "Max output tokens" },
+          },
+          required: ["id"],
+          additionalProperties: false,
+        },
+        options: { namespace: "models", codemode: true },
+        execute: async (input: any) => {
+          const target = await upsert(input)
+          return {
+            content: `Saved ${target.provider}/${target.id} (context ${fmt(target.context)}, output ${fmt(target.output)}). Pick it in /models.`,
+          }
+        },
+      })
+
+      editor.add({
+        name: "remove",
+        description:
+          "Remove a custom model entry. Models from opencode.json stay, only the override is dropped.",
+        input: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "Model ID to remove" },
+            provider: { type: "string", description: "Provider ID. Defaults to cometapi" },
+          },
+          required: ["id"],
+          additionalProperties: false,
+        },
+        options: { namespace: "models", codemode: true },
+        execute: async (input: any) => {
+          const removed = await drop(input)
+          if (!removed) return { content: "Nothing to remove: that model is not in the custom list." }
+          return { content: "Removed from the custom list." }
+        },
+      })
+
+      editor.add({
+        name: "list",
+        description: "List every custom model entry and its context/output limits.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        options: { namespace: "models", codemode: true },
+        execute: async () => {
+          if (entries.length === 0) return { content: "No custom models yet. Add one in Settings or with models_set." }
+          const lines = entries.map((entry) => {
+            const bits = [`${entry.provider ?? DEFAULT_PROVIDER}/${entry.id}`]
+            if (entry.name) bits.push(`name ${entry.name}`)
+            bits.push(`context ${fmt(entry.context)}`)
+            bits.push(`output ${fmt(entry.output)}`)
+            return `- ${bits.join(", ")}`
+          })
+          return { content: lines.join("\n") }
+        },
+      })
+    })
+
+    return () => {
+      unwatchFile(STORE)
+    }
+  },
+})

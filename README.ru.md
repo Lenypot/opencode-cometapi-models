@@ -1,0 +1,273 @@
+# CometAPI Models для OpenCode
+
+[![npm](https://img.shields.io/npm/v/opencode-cometapi-models.svg)](https://www.npmjs.com/package/opencode-cometapi-models)
+
+Плагин добавляет модели CometAPI и задаёт им **размер контекста** и **лимит выходных
+токенов** без правки `opencode.json`. В OpenCode Desktop появляется страница настроек
+**Настройки → CometAPI модели**, а в чате — инструменты для TUI и Code Mode.
+
+Поддерживается OpenAI-совместимый эндпоинт CometAPI и, отдельно, Anthropic-совместимый
+для моделей Claude.
+
+English version: [README.md](README.md)
+
+## Что нужно
+
+- OpenCode 2.x. Страница настроек — только в **OpenCode Desktop** (macOS, Windows,
+  Linux); в TUI и веб-интерфейсе работают инструменты чата и RPC.
+- Ключ CometAPI (свой на каждой машине).
+
+## Установка
+
+### Из папки (без npm-аккаунта)
+
+1. Скопируйте папку плагина в каталог конфигурации OpenCode:
+
+   ```text
+   Windows:        %USERPROFILE%\.config\opencode\plugins\cometapi-models
+   macOS / Linux:  ~/.config/opencode/plugins/cometapi-models
+   ```
+
+   Внутри должен лежать `package.json`.
+
+2. Перезапустите OpenCode Desktop или перезагрузите плагин в
+   **Настройки → Расширения → Плагины**.
+
+Запись в `opencode.json` не нужна: папки внутри `plugins/` подхватываются сами.
+
+### Из npm (рекомендуется)
+
+```sh
+opencode plugin add opencode-cometapi-models
+```
+
+Ставится тег `latest`, поэтому OpenCode сможет обновлять плагин сам.
+
+### Из git-репозитория
+
+```sh
+opencode plugin add github:Lenypot/opencode-cometapi-models#main
+```
+
+Ветка `#main` — плавающая цель, автообновление тоже работает.
+
+## Обновления
+
+В этом репозитории GitHub Actions публикует новый patch на каждый push в `main`,
+поэтому тег `latest` в npm и ветка `main` всегда двигаются.
+
+OpenCode сам обновляет плагины, у которых указана «плавающая» версия:
+
+- npm-тег или диапазон: `opencode-cometapi-models@latest`, `@^1.2.0`;
+- ветка git: `github:Lenypot/opencode-cometapi-models#main`.
+
+Проверка идёт при старте и раз в 24 часа: новая версия ставится и плагин
+перезагружается. Точная версия или конкретный коммит, наоборот, фиксируются и не
+обновляются. Локальная папка автообновлением не покрывается — это поведение OpenCode.
+
+На странице настроек есть раздел **Обновления**:
+
+- показывает текущую версию и источник (`npm: …`, `git: …`, «локальная установка»);
+- **Проверить обновления** — то же, что `opencode plugin check`;
+- **Обновить** — то же, что `opencode plugin update`; кнопка активна, когда обновление есть.
+
+Проверять npm/git даже с локальной копии можно через опцию `update.target`:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "file:///home/me/opencode-cometapi-models",
+      "options": { "update": { "target": "opencode-cometapi-models@latest" } },
+    },
+  ],
+}
+```
+
+## Ручное добавление провайдера
+
+Плагин сам регистрирует `cometapi` и `cometapi-claude`, если их нет в `opencode.json`.
+Ручная настройка нужна, когда вы хотите свой `baseURL`, отдельные ключи на провайдера
+или предпочитаете хранить всё в конфиге. Добавьте в глобальный конфиг:
+
+```text
+Windows:        %USERPROFILE%\.config\opencode\opencode.json
+macOS / Linux:  ~/.config/opencode/opencode.json
+```
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "cometapi": {
+      "name": "CometAPI",
+      "env": ["COMETAPI_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://api.cometapi.com/v1" },
+    },
+    "cometapi-claude": {
+      "name": "CometAPI (Anthropic)",
+      "env": ["COMETAPI_API_KEY"],
+      "package": "@opencode/ai/providers/anthropic-compatible",
+      "settings": { "baseURL": "https://api.cometapi.com" },
+    },
+  },
+}
+```
+
+Дальше:
+
+1. Сохраните файл — OpenCode подхватывает изменения на лету, при сомнениях выполните `/reload`.
+2. `opencode auth login cometapi` (или `/connect` → **CometAPI**) и вставьте ключ.
+3. Проверьте: `opencode api get /api/provider` — провайдер `cometapi` должен быть в списке.
+4. Откройте **Настройки → CometAPI модели** и добавьте нужные ID моделей.
+
+Если провайдер уже добавлен плагином, второй раз его описывать не нужно: конфиг имеет
+приоритет, дубликатов не будет. Ключ можно не сохранять через `/connect`, а задать
+переменной окружения:
+
+```sh
+opencode service set env COMETAPI_API_KEY sk-...
+```
+
+Состояние видно на странице настроек в разделе **Провайдер**: добавлен ли `cometapi`
+плагином или задан в `opencode.json`, и найден ли ключ. Если ключ не найден, там же
+будет подсказка, что задать.
+
+## Ключ API
+
+Ключ у каждой машины свой. Варианты:
+
+- **Переменная окружения** (удобно для сервера и Desktop). Плагин читает
+  `COMETAPI_API_KEY` и, если провайдеров нет в `opencode.json`, сам регистрирует
+  `cometapi` и `cometapi-claude` с этим ключом:
+
+  ```sh
+  opencode service set env COMETAPI_API_KEY sk-...
+  ```
+
+  Для разового сервера: `COMETAPI_API_KEY=sk-... opencode --standalone`.
+
+- **Провайдеры в конфиге**. Если они уже описаны, плагин их не трогает и использует
+  сохранённые учётные данные:
+
+  ```jsonc
+  {
+    "providers": {
+      "cometapi": {
+        "name": "CometAPI",
+        "env": ["COMETAPI_API_KEY"],
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": { "baseURL": "https://api.cometapi.com/v1" },
+      },
+      "cometapi-claude": {
+        "name": "CometAPI (Anthropic)",
+        "env": ["COMETAPI_API_KEY"],
+        "package": "@opencode/ai/providers/anthropic-compatible",
+        "settings": { "baseURL": "https://api.cometapi.com" },
+      },
+    },
+  }
+  ```
+
+  Затем `/connect` → CometAPI → вставить ключ.
+
+## Использование
+
+**Desktop:** Настройки → **CometAPI модели**. Заполните провайдера, ID модели и, при
+желании, контекст и выходные токены, нажмите «Сохранить». Добавленные модели видны
+ниже с лимитами и кнопкой удаления, а новые ID сразу появляются в `/models`.
+
+**TUI / чат:** просто попросите агента или вызывайте инструменты:
+
+```text
+models_set    { id, provider?, modelID?, name?, context?, output? }
+models_list   { }
+models_remove { id, provider? }
+```
+
+Пример: добавить `gemini-3-flash` с контекстом `1000000` и выходом `128000`, затем
+выбрать её в `/models`.
+
+## Опции плагина
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-cometapi-models",
+      "options": {
+        "apiKeyEnv": "COMETAPI_API_KEY",          // какую переменную читать
+        "apiKey": "...",                           // или ключ прямо в опциях (хуже: попадает в конфиг)
+        "baseURL": "https://api.cometapi.com/v1",  // OpenAI-совместимый эндпоинт
+        "anthropicBaseURL": "https://api.cometapi.com", // Anthropic-совместимый эндпоинт
+        "update": { "target": "opencode-cometapi-models@latest" }
+      },
+    },
+  ],
+}
+```
+
+## Данные
+
+Список моделей — обычный JSON в каталоге конфигурации:
+
+```text
+~/.config/opencode/cometapi-models.json      (XDG_CONFIG_HOME + /opencode)
+```
+
+Формат:
+
+```json
+[
+  { "provider": "cometapi", "id": "deepseek-v4.1-flash", "context": 1000000, "output": 128000 },
+  { "provider": "cometapi", "id": "gemini-3-flash", "context": 1000000, "output": 128000 }
+]
+```
+
+`id` — имя модели в OpenCode; `modelID` (необязательно) — то, что уходит в API, если
+провайдер называет модель иначе. Скопируйте файл на другую машину, чтобы перенести
+список моделей.
+
+## Замечания
+
+- Модели, добавленные через страницу, регистрируются как переопределения: инвентарь
+  провайдера и `opencode.json` не заменяются.
+- Переименование модели, заданной в `opencode.json`, не применяется — имя остаётся из
+  конфига, лимиты меняются.
+- У каждого окна и локации OpenCode свой экземпляр плагина, но файл данных один: модель,
+  добавленная в одном окне, появляется в остальных примерно за секунду.
+- Страница настроек есть только в Desktop; веб-интерфейс GUI-плагины не загружает.
+
+## Публикация (для мейнтейнера)
+
+Релизы выходят автоматически. Каждый push в `main` запускает
+[`.github/workflows/publish.yml`](.github/workflows/publish.yml), который:
+
+1. поднимает patch, если текущая версия уже есть в npm;
+2. публикует пакет в npm с provenance;
+3. коммитит новую версию обратно в `main`, создаёт тег `vX.Y.Z` и GitHub release.
+
+Разовая настройка:
+
+1. Создайте аккаунт npm и войдите.
+2. Создайте granular-токен npm с правом **Read and write** (для первой публикации
+   выберите **All packages**; если включена 2FA — разрешите обход для CI).
+3. Добавьте его в секреты репозитория как `NPM_TOKEN`: `gh secret set NPM_TOKEN`
+   или Settings → Secrets and variables → Actions.
+4. Сделайте push в `main` или запустите workflow **Publish** вручную.
+
+Ручная публикация, если понадобится:
+
+```sh
+npm login
+npm version patch
+npm publish --access public
+git push --follow-tags
+```
+
+После этого установка одной командой: `opencode plugin add opencode-cometapi-models`.
+
+## Лицензия
+
+MIT

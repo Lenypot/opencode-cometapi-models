@@ -1,0 +1,46 @@
+{
+  "name": "opencode-cometapi-models",
+  "version": "1.1.0",
+  "description": "Add CometAPI model IDs and set their context/output token limits from a settings page in OpenCode Desktop.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Lenypot",
+  "homepage": "https://github.com/Lenypot/opencode-cometapi-models#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lenypot/opencode-cometapi-models.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Lenypot/opencode-cometapi-models/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "cometapi",
+    "models",
+    "llm"
+  ],
+  "exports": {
+    ".": "./index.ts",
+    "./rpc": "./rpc.ts",
+    "./gui-experimental": "./gui-experimental.cjs"
+  },
+  "files": [
+    "index.ts",
+    "rpc.ts",
+    "gui-experimental.cjs",
+    "README.md",
+    "README.ru.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "pack:check": "npm pack --dry-run"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}
