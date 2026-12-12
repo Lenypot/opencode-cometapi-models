@@ -76,6 +76,7 @@ const balanceOutputSchema = {
     periodUsed: { type: "number" },
     periodRequests: { type: "number" },
     key: balanceKeySchema,
+    keysFromConsole: { type: "boolean" },
     keys: {
       type: "array",
       items: {
@@ -118,6 +119,7 @@ const balanceOutputSchema = {
     "periodUsed",
     "periodRequests",
     "key",
+    "keysFromConsole",
     "keys",
     "daily",
     "stats",

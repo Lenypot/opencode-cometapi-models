@@ -174,6 +174,7 @@ const RPC = {
             additionalProperties: false,
           },
           warnings: { type: "array", items: { type: "string" } },
+          keysFromConsole: { type: "boolean" },
         },
         required: [
           "ok",
@@ -188,6 +189,7 @@ const RPC = {
           "periodUsed",
           "periodRequests",
           "key",
+          "keysFromConsole",
           "keys",
           "daily",
           "stats",
@@ -423,7 +425,22 @@ function balancePage(ctx) {
           }),
         )
       })
-      body.appendChild(createComponent(ui.SettingsSection, { title: "API-ключи", children: keyRows }))
+      if (!info.keysFromConsole) {
+        keyRows.appendChild(
+          createComponent(ui.SettingsRow, {
+            id: "cometapi-balance-keys-hint",
+            title: "Только активные ключи",
+            description:
+              "Добавьте COMETAPI_ACCESS_TOKEN (право usage:read), чтобы список совпадал с консолью и не показывал удалённые ключи.",
+          }),
+        )
+      }
+      body.appendChild(
+        createComponent(ui.SettingsSection, {
+          title: info.keysFromConsole ? "API-ключи" : "API-ключи (включая историю)",
+          children: keyRows,
+        }),
+      )
     }
 
     const currentRows = element("div")

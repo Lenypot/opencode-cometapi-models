@@ -198,6 +198,29 @@ async function fetchStats(token: string): Promise<any> {
   throw new Error(`Статистика: ${last}`)
 }
 
+/** The console key list, so revoked keys from the usage history are not shown. */
+async function fetchTokens(token: string): Promise<any[]> {
+  const url = `${API_BASE}/api/token/?p=0&size=100`
+  let last = "токен отклонён"
+  for (const header of [token, `Bearer ${token}`]) {
+    try {
+      const response = await fetch(url, {
+        headers: { accept: "application/json", authorization: header },
+        signal: AbortSignal.timeout(BALANCE_TIMEOUT),
+      })
+      if (response.ok) {
+        const data: any = await response.json()
+        return Array.isArray(data?.data?.items) ? data.data.items : []
+      }
+      last = `HTTP ${response.status}`
+      if (response.status !== 401 && response.status !== 403) break
+    } catch (error) {
+      last = error instanceof Error && error.name === "TimeoutError" ? "истекло время ожидания" : "нет связи с CometAPI"
+    }
+  }
+  throw new Error(`Список ключей: ${last}`)
+}
+
 function dailyRows(data: any): { date: string; used: number; requests: number }[] {
   const raw = data?.daily_quota
   if (!raw || typeof raw !== "object") return []
@@ -642,6 +665,7 @@ export default Plugin.define({
           periodUsed: 0,
           periodRequests: 0,
           key,
+          keysFromConsole: false,
           keys: [] as { name: string; used: number; remaining: number }[],
           daily: [] as { date: string; used: number; requests: number }[],
           stats,
@@ -656,11 +680,13 @@ export default Plugin.define({
         return `${QUERY_URL}?${params.toString()}`
       }
       const statsTask = accessToken ? fetchStats(accessToken) : Promise.resolve(undefined)
-      const [summaryResult, dailyResult, keyResult, statsResult] = await Promise.allSettled([
+      const tokensTask = accessToken ? fetchTokens(accessToken) : Promise.resolve(undefined)
+      const [summaryResult, dailyResult, keyResult, statsResult, tokensResult] = await Promise.allSettled([
         fetchJSON(query(), {}, "Баланс"),
         fetchJSON(query({ start_date: dayString(start), end_date: dayString(end) }), {}, "Расход по дням"),
         fetchJSON(`${API_BASE}/api/usage/token`, { authorization: `Bearer ${apiKey}` }, "Ключ"),
         statsTask,
+        tokensTask,
       ])
 
       const warnings: string[] = []
@@ -672,13 +698,33 @@ export default Plugin.define({
       const daily = dailyResult.status === "fulfilled" ? dailyRows(dailyResult.value) : []
       if (dailyResult.status === "rejected") warnings.push(reason(dailyResult))
 
-      const keys = (Array.isArray(summary.keys) ? summary.keys : [])
+      let keys = (Array.isArray(summary.keys) ? summary.keys : [])
         .map((item: any) => ({
           name: String(item?.name ?? "без имени"),
           used: round6(amount(item?.used_quota)),
           remaining: round6(amount(item?.remain_quota, -1)),
         }))
         .sort((a: { used: number }, b: { used: number }) => b.used - a.used)
+
+      // The usage service keeps revoked keys in its history. With an access token,
+      // read the console's current key list and use it as the source of truth.
+      if (accessToken) {
+        if (tokensResult.status === "fulfilled" && Array.isArray(tokensResult.value)) {
+          keys = tokensResult.value
+            .map((item: any) => ({
+              name: String(item?.name ?? "без имени"),
+              used: round6(amount(item?.used_quota) / QUOTA_PER_USD),
+              remaining:
+                item?.unlimited_quota || item?.remain_quota == null
+                  ? -1
+                  : round6(amount(item.remain_quota) / QUOTA_PER_USD),
+            }))
+            .filter((item: { name: string }) => item.name !== "")
+            .sort((a: { used: number }, b: { used: number }) => b.used - a.used)
+        } else if (tokensResult.status === "rejected") {
+          warnings.push(reason(tokensResult))
+        }
+      }
 
       if (keyResult.status === "fulfilled") {
         const data = keyResult.value?.data ?? {}
@@ -730,6 +776,8 @@ export default Plugin.define({
         periodUsed,
         periodRequests,
         key,
+        keysFromConsole:
+          Boolean(accessToken) && tokensResult.status === "fulfilled" && Array.isArray(tokensResult.value),
         keys,
         daily,
         stats,

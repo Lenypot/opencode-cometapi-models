@@ -91,6 +91,10 @@ The dashboard only needs the same API key the models use (`COMETAPI_API_KEY`). I
 CometAPI's balance query and `/api/usage/token`; the key stays in the server process and
 never reaches the window. The page is read-only: it cannot spend, top up or change keys.
 
+With a personal access token the key list is read from the console API, so revoked keys
+that still remain in the usage history are hidden. Without one, the page labels the list
+as including history.
+
 The month block additionally uses a personal access token (Console → Personal Settings,
 permission `usage:read`):
 
