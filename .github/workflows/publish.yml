@@ -17,6 +17,8 @@ jobs:
   publish:
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,16 +35,14 @@ jobs:
       - name: Install
         run: npm ci --no-audit --no-fund
 
-      - name: Fail early when the npm token is missing
+      - name: Skip npm when the token is not configured
+        if: env.NPM_TOKEN == ''
         run: |
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::Add the NPM_TOKEN repository secret (npm granular token with Read and write access)."
-            exit 1
-          fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          echo "::notice::NPM_TOKEN is not set. The repository still works as a Git plugin."
+          echo "::notice::Add the NPM_TOKEN secret and push again to publish to npm."
 
       - name: Bump patch when the current version is already on npm
+        if: env.NPM_TOKEN != ''
         run: |
           NAME=$(node -p "require('./package.json').name")
           VERSION=$(node -p "require('./package.json').version")
@@ -54,11 +54,13 @@ jobs:
           fi
 
       - name: Publish to npm
+        if: env.NPM_TOKEN != ''
         run: npm publish --provenance --access public
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
 
       - name: Push version bump, tag and release
+        if: env.NPM_TOKEN != ''
         run: |
           VERSION=$(node -p "require('./package.json').version")
           git config user.name "github-actions[bot]"

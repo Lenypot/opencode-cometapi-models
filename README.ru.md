@@ -257,6 +257,9 @@ models_remove { id, provider? }
    или Settings → Secrets and variables → Actions.
 4. Сделайте push в `main` или запустите workflow **Publish** вручную.
 
+Пока `NPM_TOKEN` не задан, workflow пропускает шаги npm с уведомлением — push и
+установка из Git продолжают работать.
+
 Ручная публикация, если понадобится:
 
 ```sh

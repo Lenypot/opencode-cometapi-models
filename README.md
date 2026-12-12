@@ -228,6 +228,9 @@ One-time setup:
    Settings → Secrets and variables → Actions.
 4. Push to `main`, or run the **Publish** workflow manually.
 
+Until `NPM_TOKEN` is set the workflow skips the npm steps with a notice, so pushes and
+Git installs keep working.
+
 Manual publish, if you ever need it:
 
 ```sh
