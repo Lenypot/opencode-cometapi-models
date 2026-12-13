@@ -751,19 +751,23 @@ function page(ctx) {
 
   const credentialControl = (field) => {
     const isKey = field === "apiKey"
-    const box = element("div", "display:flex;align-items:center;gap:8px")
-    box.appendChild(
-      createComponent(ui.TextInput, {
-        type: "password",
-        label: isKey ? "API-ключ" : "Access token",
-        placeholder: isKey ? "sk-..." : "access token",
-        get value() {
-          return isKey ? apiKeyInput() : accessTokenInput()
-        },
-        onInput: (value) => (isKey ? setApiKeyInput(value) : setAccessTokenInput(value)),
-        onSubmit: () => void saveCredential(field),
-      }),
-    )
+    const box = element("div", "display:flex;align-items:center;gap:8px;width:100%;min-width:0")
+    const input = createComponent(ui.TextInput, {
+      type: "password",
+      label: isKey ? "API-ключ" : "Access token",
+      placeholder: isKey ? "sk-..." : "access token",
+      get value() {
+        return isKey ? apiKeyInput() : accessTokenInput()
+      },
+      onInput: (value) => (isKey ? setApiKeyInput(value) : setAccessTokenInput(value)),
+      onSubmit: () => void saveCredential(field),
+    })
+    // TextInput is 280px and flex:none by default; let it shrink so the actions
+    // stay inside the settings row instead of overflowing its right edge.
+    input.style.width = "auto"
+    input.style.flex = "1 1 auto"
+    input.style.minWidth = "0"
+    box.appendChild(input)
     box.appendChild(
       createComponent(ui.Button, {
         size: "small",
