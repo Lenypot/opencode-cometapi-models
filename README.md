@@ -96,7 +96,8 @@ that still remain in the usage history are hidden. Without one, the page labels 
 as including history.
 
 The month block additionally uses a personal access token (Console → Personal Settings,
-permission `usage:read`):
+permission `usage:read`). Add it in **Настройки → CometAPI модели → Ключи CometAPI**, or
+set `COMETAPI_ACCESS_TOKEN`:
 
 ```sh
 opencode service set env COMETAPI_ACCESS_TOKEN ...
@@ -158,6 +159,12 @@ key is found, it says what to set.
 
 The plugin uses the usual CometAPI credentials, so each machine keeps its own key.
 Pick one of these:
+
+- **In the app (easiest).** Настройки → CometAPI модели → **Ключи CometAPI**. Paste
+  the API key and/or access token and press «Сохранить». They are stored in
+  `cometapi-credentials.json` in the OpenCode config directory with mode 0600, and the
+  provider reloads immediately. A key saved here overrides the environment; a provider
+  defined in `opencode.json` or an `apiKey` plugin option still wins.
 
 - **Environment variable** (recommended for headless setups). The plugin reads
   `COMETAPI_API_KEY` and, when the provider is not defined in `opencode.json`, registers

@@ -106,7 +106,8 @@ OpenCode сам обновляет плагины, у которых указа�
 включающий историю.
 
 Блок за месяц дополнительно использует персональный access token (Console → Personal
-Settings, право `usage:read`):
+Settings, право `usage:read`). Добавьте его в **Настройки → CometAPI модели → Ключи
+CometAPI** или задайте `COMETAPI_ACCESS_TOKEN`:
 
 ```sh
 opencode service set env COMETAPI_ACCESS_TOKEN ...
@@ -167,6 +168,12 @@ opencode service set env COMETAPI_API_KEY sk-...
 ## Ключ API
 
 Ключ у каждой машины свой. Варианты:
+
+- **В приложении (проще всего).** Настройки → CometAPI модели → **Ключи CometAPI**.
+  Вставьте API-ключ и/или access token и нажмите «Сохранить». Они сохраняются в
+  `cometapi-credentials.json` в каталоге конфигурации OpenCode с правами 0600, а
+  провайдер перезагружается сразу. Ключ из интерфейса важнее переменной окружения; но
+  провайдер из `opencode.json` или опция `apiKey` плагина всё равно имеют приоритет.
 
 - **Переменная окружения** (удобно для сервера и Desktop). Плагин читает
   `COMETAPI_API_KEY` и, если провайдеров нет в `opencode.json`, сам регистрирует

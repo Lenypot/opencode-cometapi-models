@@ -128,6 +128,39 @@ const balanceOutputSchema = {
   additionalProperties: false,
 } as const
 
+const credentialStatusSchema = {
+  type: "object",
+  properties: {
+    set: { type: "boolean" },
+    hint: { type: "string" },
+    source: { type: "string" },
+  },
+  required: ["set", "hint", "source"],
+  additionalProperties: false,
+} as const
+
+const credentialsOutputSchema = {
+  type: "object",
+  properties: {
+    apiKey: credentialStatusSchema,
+    accessToken: credentialStatusSchema,
+    path: { type: "string" },
+  },
+  required: ["apiKey", "accessToken", "path"],
+  additionalProperties: false,
+} as const
+
+const setCredentialsInputSchema = {
+  type: "object",
+  properties: {
+    apiKey: { type: "string" },
+    accessToken: { type: "string" },
+    clearApiKey: { type: "boolean" },
+    clearAccessToken: { type: "boolean" },
+  },
+  additionalProperties: false,
+} as const
+
 const setInputSchema = {
   type: "object",
   properties: {
@@ -209,6 +242,14 @@ export const Models = Rpc.define({
     balance: {
       input: balanceInputSchema,
       output: balanceOutputSchema,
+    },
+    credentials: {
+      input: emptySchema,
+      output: credentialsOutputSchema,
+    },
+    setCredentials: {
+      input: setCredentialsInputSchema,
+      output: credentialsOutputSchema,
     },
   },
   events: {},

@@ -7,6 +7,28 @@
 const gui = require("@opencode/plugin/gui")
 const { createComponent, createEffect, createSignal } = require("solid-js")
 
+const CREDENTIAL_STATUS_SCHEMA = {
+  type: "object",
+  properties: {
+    set: { type: "boolean" },
+    hint: { type: "string" },
+    source: { type: "string" },
+  },
+  required: ["set", "hint", "source"],
+  additionalProperties: false,
+}
+
+const CREDENTIALS_SCHEMA = {
+  type: "object",
+  properties: {
+    apiKey: CREDENTIAL_STATUS_SCHEMA,
+    accessToken: CREDENTIAL_STATUS_SCHEMA,
+    path: { type: "string" },
+  },
+  required: ["apiKey", "accessToken", "path"],
+  additionalProperties: false,
+}
+
 const RPC = {
   id: "cometapi.model-manager",
   methods: {
@@ -197,6 +219,23 @@ const RPC = {
         ],
         additionalProperties: false,
       },
+    },
+    credentials: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: CREDENTIALS_SCHEMA,
+    },
+    setCredentials: {
+      input: {
+        type: "object",
+        properties: {
+          apiKey: { type: "string" },
+          accessToken: { type: "string" },
+          clearApiKey: { type: "boolean" },
+          clearAccessToken: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+      output: CREDENTIALS_SCHEMA,
     },
   },
   events: {},
@@ -497,7 +536,7 @@ function balancePage(ctx) {
           id: "cometapi-balance-access-token",
           title: "Расширенная статистика",
           description:
-            "Задайте COMETAPI_ACCESS_TOKEN (Console → Personal Settings, право usage:read), чтобы видеть расход, пополнения и успешность за месяц.",
+            "Добавьте access token в Настройки → CometAPI модели → Ключи CometAPI (право usage:read). Создать его можно в Console → Personal Settings.",
           children: createComponent(ui.Button, {
             size: "small",
             onClick: () => ctx.system.openExternal("https://www.cometapi.com/console/personal"),
@@ -627,6 +666,129 @@ function page(ctx) {
     }
   }
   void loadProvider()
+
+  const [credentials, setCredentials] = createSignal(null)
+  const [apiKeyInput, setApiKeyInput] = createSignal("")
+  const [accessTokenInput, setAccessTokenInput] = createSignal("")
+  const [apiKeyBusy, setApiKeyBusy] = createSignal(false)
+  const [accessTokenBusy, setAccessTokenBusy] = createSignal(false)
+  const [credentialsStatus, setCredentialsStatus] = createSignal("")
+
+  const loadCredentials = async (attempt = 0) => {
+    try {
+      setCredentials(await call("credentials", {}))
+    } catch (error) {
+      if (attempt < 8 && /unavailable/i.test(message(error))) {
+        setTimeout(() => void loadCredentials(attempt + 1), 700)
+        return
+      }
+      setCredentialsStatus("Не удалось получить состояние ключей: " + message(error))
+    }
+  }
+  void loadCredentials()
+
+  const credentialText = (info) => {
+    if (!info) return "Проверяю…"
+    if (!info.set) return "Не задан"
+    const source =
+      info.source === "env"
+        ? "из переменной окружения"
+        : info.source === "file"
+          ? "сохранён в плагине"
+          : info.source === "options"
+            ? "из опций плагина"
+            : info.source
+    return "Задан: " + info.hint + " · " + source
+  }
+
+  const saveCredential = async (field) => {
+    const isKey = field === "apiKey"
+    const value = (isKey ? apiKeyInput() : accessTokenInput()).trim()
+    if (!value) {
+      setCredentialsStatus(isKey ? "Введите API-ключ" : "Введите access token")
+      return
+    }
+    if (isKey ? apiKeyBusy() : accessTokenBusy()) return
+    if (isKey) setApiKeyBusy(true)
+    else setAccessTokenBusy(true)
+    setCredentialsStatus("Сохраняю…")
+    try {
+      const info = await call("setCredentials", isKey ? { apiKey: value } : { accessToken: value })
+      setCredentials(info)
+      if (isKey) {
+        setApiKeyInput("")
+        await loadProvider()
+      } else {
+        setAccessTokenInput("")
+      }
+      setCredentialsStatus(isKey ? "API-ключ сохранён. Провайдер перезагружен." : "Access token сохранён.")
+    } catch (error) {
+      setCredentialsStatus("Ошибка: " + message(error))
+    } finally {
+      if (isKey) setApiKeyBusy(false)
+      else setAccessTokenBusy(false)
+    }
+  }
+
+  const clearCredential = async (field) => {
+    const isKey = field === "apiKey"
+    if (isKey ? apiKeyBusy() : accessTokenBusy()) return
+    if (isKey) setApiKeyBusy(true)
+    else setAccessTokenBusy(true)
+    setCredentialsStatus("Удаляю…")
+    try {
+      const info = await call("setCredentials", isKey ? { clearApiKey: true } : { clearAccessToken: true })
+      setCredentials(info)
+      if (isKey) await loadProvider()
+      setCredentialsStatus(isKey ? "Сохранённый API-ключ удалён." : "Сохранённый access token удалён.")
+    } catch (error) {
+      setCredentialsStatus("Ошибка: " + message(error))
+    } finally {
+      if (isKey) setApiKeyBusy(false)
+      else setAccessTokenBusy(false)
+    }
+  }
+
+  const credentialControl = (field) => {
+    const isKey = field === "apiKey"
+    const box = element("div", "display:flex;align-items:center;gap:8px")
+    box.appendChild(
+      createComponent(ui.TextInput, {
+        type: "password",
+        label: isKey ? "API-ключ" : "Access token",
+        placeholder: isKey ? "sk-..." : "access token",
+        get value() {
+          return isKey ? apiKeyInput() : accessTokenInput()
+        },
+        onInput: (value) => (isKey ? setApiKeyInput(value) : setAccessTokenInput(value)),
+        onSubmit: () => void saveCredential(field),
+      }),
+    )
+    box.appendChild(
+      createComponent(ui.Button, {
+        size: "small",
+        get busy() {
+          return isKey ? apiKeyBusy() : accessTokenBusy()
+        },
+        onClick: () => void saveCredential(field),
+        children: "Сохранить",
+      }),
+    )
+    box.appendChild(
+      createComponent(ui.IconButton, {
+        icon: "trash",
+        label: isKey ? "Удалить сохранённый API-ключ" : "Удалить сохранённый access token",
+        size: "small",
+        get disabled() {
+          const info = credentials()
+          const current = info && (isKey ? info.apiKey : info.accessToken)
+          return !current || current.source !== "file"
+        },
+        onClick: () => void clearCredential(field),
+      }),
+    )
+    return box
+  }
 
   const checkUpdates = async () => {
     if (checking() || updating()) return
@@ -997,22 +1159,71 @@ function page(ctx) {
     }),
   })
 
-  const balanceSection = createComponent(ui.SettingsSection, {
-    title: "Баланс",
-    children: createComponent(ui.SettingsRow, {
-      id: "cometapi-balance-open",
-      title: "Баланс и расход CometAPI",
-      description: "Баланс аккаунта, расход по дням и состояние API-ключа",
-      children: createComponent(ui.Button, {
-        size: "small",
-        onClick: () => ctx.layout.settings("cometapi-balance"),
-        children: "Открыть",
-      }),
+  const credentialsStatusNode = element("div", "display:none;font-size:12px;opacity:.75;padding-top:6px")
+  createEffect(() => {
+    const text = credentialsStatus()
+    credentialsStatusNode.textContent = text
+    credentialsStatusNode.style.display = text ? "block" : "none"
+  })
+
+  const credentialsRows = element("div")
+  credentialsRows.appendChild(
+    createComponent(ui.SettingsRow, {
+      id: "cometapi-how-keys",
+      title: "Как это работает",
+      description:
+        "API-ключ включает провайдера CometAPI и нужен для баланса. Access token нужен для месячной статистики и списка активных ключей.",
     }),
+  )
+  credentialsRows.appendChild(
+    createComponent(ui.SettingsRow, {
+      id: "cometapi-api-key",
+      title: "API-ключ",
+      get description() {
+        return credentialText(credentials() && credentials().apiKey)
+      },
+      children: credentialControl("apiKey"),
+    }),
+  )
+  credentialsRows.appendChild(
+    createComponent(ui.SettingsRow, {
+      id: "cometapi-access-token",
+      title: "Access token",
+      get description() {
+        return credentialText(credentials() && credentials().accessToken)
+      },
+      children: credentialControl("accessToken"),
+    }),
+  )
+  credentialsRows.appendChild(
+    createComponent(ui.SettingsRow, {
+      id: "cometapi-credentials-path",
+      title: "Хранение",
+      get description() {
+        const info = credentials()
+        return info && info.path
+          ? "Файл " + info.path + " с правами 600. В opencode.json ключи не записываются."
+          : "Ключи хранятся в файле плагина в каталоге OpenCode."
+      },
+    }),
+  )
+  credentialsRows.appendChild(
+    createComponent(ui.SettingsRow, {
+      id: "cometapi-credentials-note",
+      title: "Приоритет",
+      description:
+        "Если провайдер cometapi задан в opencode.json, ключ оттуда имеет приоритет. Ключи из options плагина тоже важнее сохранённых.",
+    }),
+  )
+
+  const credentialsSection = createComponent(ui.SettingsSection, {
+    title: "Ключи CometAPI",
+    children: credentialsRows,
+    footer: credentialsStatusNode,
   })
 
   const body = element("div", "display:flex;flex-direction:column;gap:32px")
-  body.appendChild(balanceSection)
+  body.appendChild(credentialsSection)
   body.appendChild(providerSection)
   body.appendChild(addSection)
   body.appendChild(savedBlock)

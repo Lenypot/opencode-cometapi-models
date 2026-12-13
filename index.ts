@@ -1,5 +1,5 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync } from "node:fs"
+import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -58,7 +58,44 @@ function configDir(): string {
 }
 
 const STORE = join(configDir(), "cometapi-models.json")
+const CREDENTIALS = join(configDir(), "cometapi-credentials.json")
 const LEGACY_STORE = fileURLToPath(new URL("./models.json", import.meta.url))
+
+type StoredCredentials = { apiKey?: string; accessToken?: string }
+
+function readCredentials(): StoredCredentials {
+  try {
+    const parsed = JSON.parse(readFileSync(CREDENTIALS, "utf8").replace(/^\uFEFF/, ""))
+    return {
+      apiKey: typeof parsed?.apiKey === "string" ? parsed.apiKey.trim() : "",
+      accessToken: typeof parsed?.accessToken === "string" ? parsed.accessToken.trim() : "",
+    }
+  } catch {
+    return {}
+  }
+}
+
+function writeCredentials(value: StoredCredentials) {
+  mkdirSync(dirname(CREDENTIALS), { recursive: true })
+  const tmp = `${CREDENTIALS}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify({ apiKey: value.apiKey || "", accessToken: value.accessToken || "" }, null, 2), {
+    mode: 0o600,
+  })
+  renameSync(tmp, CREDENTIALS)
+  // Best effort: the write mode already asks for 0600, but umask or an existing
+  // file can widen it.
+  try {
+    chmodSync(CREDENTIALS, 0o600)
+  } catch {
+    // Windows and some filesystems ignore POSIX modes.
+  }
+}
+
+function keyHint(value: string): string {
+  if (!value) return ""
+  const tail = value.slice(-4)
+  return (value.startsWith("sk-") ? "sk-" : "") + "…" + tail
+}
 
 function clean(entry: Entry): Entry {
   const out: Entry = { id: String(entry.id).trim() }
@@ -333,15 +370,25 @@ export default Plugin.define({
   async setup(ctx) {
     const options = (ctx.options ?? {}) as Record<string, unknown>
     const apiKeyEnv = typeof options.apiKeyEnv === "string" && options.apiKeyEnv ? options.apiKeyEnv : "COMETAPI_API_KEY"
-    const apiKey = (typeof options.apiKey === "string" && options.apiKey) || process.env[apiKeyEnv] || process.env.COMETAPI_API_KEY
     const accessTokenEnv =
       typeof options.accessTokenEnv === "string" && options.accessTokenEnv
         ? options.accessTokenEnv
         : "COMETAPI_ACCESS_TOKEN"
-    const accessToken =
-      (typeof options.accessToken === "string" && options.accessToken) ||
-      process.env[accessTokenEnv] ||
-      process.env.COMETAPI_ACCESS_TOKEN
+    const storedCredentials = readCredentials()
+    const optionApiKey = typeof options.apiKey === "string" ? options.apiKey.trim() : ""
+    const optionAccessToken = typeof options.accessToken === "string" ? options.accessToken.trim() : ""
+    const envApiKey = process.env[apiKeyEnv] || process.env.COMETAPI_API_KEY || ""
+    const envAccessToken = process.env[accessTokenEnv] || process.env.COMETAPI_ACCESS_TOKEN || ""
+    let apiKey = optionApiKey || storedCredentials.apiKey || envApiKey
+    let apiKeySource = optionApiKey ? "options" : storedCredentials.apiKey ? "file" : envApiKey ? "env" : "none"
+    let accessToken = optionAccessToken || storedCredentials.accessToken || envAccessToken
+    let accessTokenSource = optionAccessToken
+      ? "options"
+      : storedCredentials.accessToken
+        ? "file"
+        : envAccessToken
+          ? "env"
+          : "none"
     const openaiBaseURL =
       typeof options.baseURL === "string" && options.baseURL ? options.baseURL : DEFAULT_PROVIDERS[0].baseURL
     const anthropicBaseURL =
@@ -365,11 +412,26 @@ export default Plugin.define({
       join(ctx.location.directory, ".opencode", "opencode.jsonc"),
     ]
     const configuredProviders = providerIDsInConfig(configFiles)
+    const pluginProviders = new Set<string>()
     let addedByPlugin = false
     await ctx.provider.transform((editor) => {
       for (const provider of providers) {
         if (configuredProviders.has(provider.id)) continue
-        if (editor.get(provider.id)) continue
+        const existing = editor.get(provider.id)
+        if (existing) {
+          // A key added from the dashboard must reach the provider this plugin
+          // registered a moment ago.
+          if (pluginProviders.has(provider.id)) {
+            editor.update(provider.id, (draft: any) => {
+              const settings = { ...(draft.settings ?? {}), baseURL: provider.baseURL }
+              if (apiKey) settings.apiKey = apiKey
+              else delete settings.apiKey
+              draft.settings = settings
+            })
+          }
+          continue
+        }
+        pluginProviders.add(provider.id)
         addedByPlugin = true
         editor.add({
           info: {
@@ -431,6 +493,48 @@ export default Plugin.define({
       } catch (error) {
         console.error("[cometapi-models] reload failed", error)
       }
+    }
+
+    const credentialStatus = (value: string, source: string) => ({
+      set: Boolean(value),
+      hint: value ? keyHint(value) : "",
+      source: value ? source : "none",
+    })
+
+    const credentialsDTO = () => ({
+      apiKey: credentialStatus(apiKey, apiKeySource),
+      accessToken: credentialStatus(accessToken, accessTokenSource),
+      path: CREDENTIALS,
+    })
+
+    /** Keys entered in Settings are stored next to the model list, never in opencode.json. */
+    const updateCredentials = async (input: any) => {
+      const next = readCredentials()
+      let changed = false
+      let providerChanged = false
+      if (input?.clearApiKey) {
+        next.apiKey = ""
+        changed = true
+        providerChanged = true
+      } else if (typeof input?.apiKey === "string" && input.apiKey.trim()) {
+        next.apiKey = input.apiKey.trim()
+        changed = true
+        providerChanged = true
+      }
+      if (input?.clearAccessToken) {
+        next.accessToken = ""
+        changed = true
+      } else if (typeof input?.accessToken === "string" && input.accessToken.trim()) {
+        next.accessToken = input.accessToken.trim()
+        changed = true
+      }
+      if (changed) writeCredentials(next)
+      apiKey = optionApiKey || next.apiKey || envApiKey
+      apiKeySource = optionApiKey ? "options" : next.apiKey ? "file" : envApiKey ? "env" : "none"
+      accessToken = optionAccessToken || next.accessToken || envAccessToken
+      accessTokenSource = optionAccessToken ? "options" : next.accessToken ? "file" : envAccessToken ? "env" : "none"
+      if (providerChanged) await reload()
+      return credentialsDTO()
     }
 
     // Other windows and locations keep their own plugin instance: watch the file
@@ -798,6 +902,8 @@ export default Plugin.define({
       },
       update: async () => checkUpdate(),
       balance: async (input) => loadBalance(input?.days),
+      credentials: async () => credentialsDTO(),
+      setCredentials: async (input) => updateCredentials(input),
       provider: async () => {
         let registered = false
         try {
@@ -807,10 +913,18 @@ export default Plugin.define({
         } catch {
           registered = false
         }
+        const keyLabel =
+          apiKeySource === "env"
+            ? `из ${apiKeyEnv}`
+            : apiKeySource === "file"
+              ? "сохранён в плагине"
+              : apiKeySource === "options"
+                ? "из опций плагина"
+                : ""
         const message = addedByPlugin
           ? apiKey
-            ? `Провайдер cometapi добавлен плагином, ключ из ${apiKeyEnv}.`
-            : `Провайдер cometapi добавлен плагином, но ключ не найден. Задайте ${apiKeyEnv} или опишите провайдера в opencode.json.`
+            ? `Провайдер cometapi добавлен плагином, ключ ${keyLabel}.`
+            : `Провайдер cometapi добавлен плагином, но ключ не найден. Задайте его в Настройки → CometAPI модели или в ${apiKeyEnv}.`
           : registered
             ? "Провайдер cometapi задан в opencode.json."
             : "Провайдер cometapi не зарегистрирован."
