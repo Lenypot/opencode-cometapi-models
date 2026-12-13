@@ -203,11 +203,11 @@ Pick one of these:
 
 ## Use
 
-**Desktop:** Настройки → **CometAPI модели**. Fill in the provider, model type (text,
-image, video or audio), model ID and, for text, optionally context/output tokens, then
-press «Сохранить». Saved models are listed below with their kind and limits; text model
-IDs appear in `/models` right away. Настройки → **CometAPI баланс** opens the balance
-dashboard described above.
+**Desktop:** Настройки → **CometAPI модели**. Add models from **Каталог CometAPI**
+(see below); saved models are listed in **Сохранённые модели** with their kind and
+limits. The **Изменить** button changes the context window and output limit (leave a
+field empty to drop the override), **Удалить** removes the entry. Text model IDs appear
+in `/models` right away; Настройки → **CometAPI баланс** opens the balance dashboard.
 
 **Catalog:** the same page has **Каталог CometAPI** — the public CometAPI model list
 fetched without opening the website. Search by ID, name or provider, filter by type and
@@ -236,7 +236,8 @@ Copy that file to another machine to carry your models over.
 
 ## Media models
 
-Set **Тип модели** when adding a model:
+The catalog assigns the media type automatically from the CometAPI model type. For a
+manual entry the type is taken from `kind`:
 
 - **Текст / чат** — a normal chat model; context and output limits apply.
 - **Изображение** — the model gets type `image`. OpenCode offers its `generate_image`

@@ -98,6 +98,8 @@ const RPC = {
           kind: { type: "string" },
           context: { type: "number" },
           output: { type: "number" },
+          clearContext: { type: "boolean" },
+          clearOutput: { type: "boolean" },
         },
         required: ["id"],
         additionalProperties: false,
@@ -279,10 +281,6 @@ const RPC = {
   events: {},
 }
 
-const PROVIDERS = [
-  { value: "cometapi", label: "CometAPI — OpenAI-формат" },
-  { value: "cometapi-claude", label: "CometAPI — Anthropic-формат" },
-]
 
 const KINDS = [
   { value: "text", label: "Текст / чат" },
@@ -697,15 +695,7 @@ function page(ctx) {
 
   const [models, setModels] = createSignal([])
   const [loadError, setLoadError] = createSignal("")
-  const [provider, setProvider] = createSignal("cometapi")
-  const [kind, setKind] = createSignal("text")
-  const [id, setId] = createSignal("")
-  const [apiId, setApiId] = createSignal("")
-  const [name, setName] = createSignal("")
-  const [context, setContext] = createSignal("")
-  const [output, setOutput] = createSignal("")
   const [status, setStatus] = createSignal("")
-  const [busy, setBusy] = createSignal(false)
   const [updateInfo, setUpdateInfo] = createSignal(null)
   const [checking, setChecking] = createSignal(false)
   const [updating, setUpdating] = createSignal(false)
@@ -957,39 +947,6 @@ function page(ctx) {
 
   void refresh()
 
-  const submit = async () => {
-    if (busy()) return
-    const value = id().trim()
-    if (!value) {
-      setStatus("Впишите ID модели, например deepseek-v4.1-flash")
-      return
-    }
-    setBusy(true)
-    setStatus("Сохраняю…")
-    try {
-      await call("set", {
-        id: value,
-        provider: provider().trim() || "cometapi",
-        kind: kind(),
-        modelID: apiId().trim() || undefined,
-        name: name().trim() || undefined,
-        context: toNumber(context()),
-        output: toNumber(output()),
-      })
-      setId("")
-      setApiId("")
-      setName("")
-      setContext("")
-      setOutput("")
-      setStatus("Сохранено: " + value + ". Модель доступна в /models.")
-      await refresh()
-    } catch (error) {
-      setStatus("Ошибка: " + message(error))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const removeItem = async (item) => {
     setStatus("Удаляю " + item.id + "…")
     try {
@@ -999,6 +956,117 @@ function page(ctx) {
     } catch (error) {
       setStatus("Ошибка: " + message(error))
     }
+  }
+
+  const openEditModel = (item) => {
+    const isText = (item.kind || "text") === "text"
+    const [editName, setEditName] = createSignal(item.name || "")
+    const [editContext, setEditContext] = createSignal(typeof item.context === "number" ? String(item.context) : "")
+    const [editOutput, setEditOutput] = createSignal(typeof item.output === "number" ? String(item.output) : "")
+    const [editBusy, setEditBusy] = createSignal(false)
+    const [editError, setEditError] = createSignal("")
+
+    ctx.dialogs.open((dialog) => {
+      const fields = element("div", "display:flex;flex-direction:column;gap:12px")
+      const addField = (label, placeholder, get, set) => {
+        const field = element("div", "display:flex;flex-direction:column;gap:6px")
+        field.appendChild(element("div", "font-size:12px;opacity:.65", label))
+        const input = createComponent(ui.TextInput, {
+          label,
+          placeholder,
+          get value() {
+            return get()
+          },
+          onInput: (value) => set(value),
+          onSubmit: () => void save(),
+        })
+        input.style.width = "100%"
+        field.appendChild(input)
+        fields.appendChild(field)
+      }
+      addField("Название", "необязательно", editName, setEditName)
+      if (isText) {
+        addField("Контекст, токенов", "например 200000", editContext, setEditContext)
+        addField("Выход, токенов", "например 32000", editOutput, setEditOutput)
+      } else {
+        fields.appendChild(
+          element("div", "font-size:12px;opacity:.65", "Для этого типа контекст и выход не используются."),
+        )
+      }
+      const errorNode = element("div", "display:none;font-size:12px;color:var(--v2-state-fg-danger)")
+      createEffect(() => {
+        const text = editError()
+        errorNode.textContent = text
+        errorNode.style.display = text ? "block" : "none"
+      })
+      fields.appendChild(errorNode)
+
+      const save = async () => {
+        if (editBusy()) return
+        let contextValue
+        let outputValue
+        if (isText) {
+          if (editContext().trim() !== "") {
+            contextValue = toNumber(editContext())
+            if (contextValue === undefined) {
+              setEditError("Контекст должен быть числом.")
+              return
+            }
+          }
+          if (editOutput().trim() !== "") {
+            outputValue = toNumber(editOutput())
+            if (outputValue === undefined) {
+              setEditError("Выход должен быть числом.")
+              return
+            }
+          }
+        }
+        setEditBusy(true)
+        setEditError("")
+        try {
+          await call("set", {
+            id: item.id,
+            provider: item.provider,
+            kind: item.kind || "text",
+            name: editName().trim() || undefined,
+            context: contextValue,
+            output: outputValue,
+            clearContext: isText && editContext().trim() === "",
+            clearOutput: isText && editOutput().trim() === "",
+          })
+          await refresh()
+          setStatus("Изменена: " + item.id)
+          dialog.close()
+        } catch (error) {
+          setEditError("Ошибка: " + message(error))
+        } finally {
+          setEditBusy(false)
+        }
+      }
+
+      const footer = element("div", "display:flex;justify-content:flex-end;gap:8px")
+      footer.appendChild(
+        createComponent(ui.Button, { variant: "ghost", onClick: () => dialog.close(), children: "Отмена" }),
+      )
+      footer.appendChild(
+        createComponent(ui.Button, {
+          variant: "contrast",
+          get busy() {
+            return editBusy()
+          },
+          onClick: () => void save(),
+          children: "Сохранить",
+        }),
+      )
+
+      return createComponent(ui.Dialog, {
+        title: "Изменить " + item.id,
+        description: item.provider + " · " + (KIND_LABELS[item.kind || "text"] || "текст"),
+        children: fields,
+        footer,
+        size: "normal",
+      })
+    })
   }
 
   const loadCatalog = async (force = false, attempt = 0) => {
@@ -1061,123 +1129,6 @@ function page(ctx) {
     }
   }
 
-  const row = (rowID, title, description, control) =>
-    createComponent(ui.SettingsRow, {
-      id: rowID,
-      title,
-      description,
-      children: control,
-    })
-
-  const textField = (label, get, set, placeholder) =>
-    createComponent(ui.TextInput, {
-      label,
-      placeholder,
-      get value() {
-        return get()
-      },
-      onInput: (value) => set(value),
-      onSubmit: () => void submit(),
-    })
-
-  const addRows = element("div")
-  addRows.appendChild(
-    row(
-      "cometapi-model-provider",
-      "Провайдер",
-      "OpenAI-формат или Anthropic-формат CometAPI",
-      createComponent(ui.Select, {
-        label: "Провайдер",
-        options: PROVIDERS,
-        get value() {
-          return provider()
-        },
-        onChange: (value) => setProvider(value),
-      }),
-    ),
-  )
-  addRows.appendChild(
-    row(
-      "cometapi-model-kind",
-      "Тип модели",
-      "Текст, изображение, видео или аудио. Медиа-модели используются инструментами генерации OpenCode.",
-      createComponent(ui.Select, {
-        label: "Тип модели",
-        options: KINDS,
-        get value() {
-          return kind()
-        },
-        onChange: (value) => setKind(value),
-      }),
-    ),
-  )
-  addRows.appendChild(
-    row(
-      "cometapi-model-id",
-      "ID модели",
-      "Как модель называется в OpenCode, например deepseek-v4.1-flash",
-      textField("ID модели", id, setId, "deepseek-v4.1-flash"),
-    ),
-  )
-  addRows.appendChild(
-    row(
-      "cometapi-model-api",
-      "ID в API",
-      "Только если у провайдера другое имя модели",
-      textField("ID в API", apiId, setApiId, "необязательно"),
-    ),
-  )
-  addRows.appendChild(
-    row(
-      "cometapi-model-name",
-      "Название",
-      "Подпись в списке моделей",
-      textField("Название", name, setName, "необязательно"),
-    ),
-  )
-  const contextRow = row(
-    "cometapi-model-context",
-    "Контекст, токенов",
-    "Пусто — не переопределять, будет значение провайдера",
-    textField("Контекст, токенов", context, setContext, "например 200000"),
-  )
-  const outputRow = row(
-    "cometapi-model-output",
-    "Выход, токенов",
-    "Максимум токенов в ответе. Пусто — не переопределять, будет значение провайдера",
-    textField("Выход, токенов", output, setOutput, "например 32000"),
-  )
-  addRows.appendChild(contextRow)
-  addRows.appendChild(outputRow)
-  createEffect(() => {
-    const show = kind() === "text" ? "" : "none"
-    contextRow.style.display = show
-    outputRow.style.display = show
-  })
-  addRows.appendChild(
-    row(
-      "cometapi-model-save",
-      "Сохранить",
-      "Добавить новую модель или обновить существующую",
-      createComponent(ui.Button, {
-        get busy() {
-          return busy()
-        },
-        onClick: () => void submit(),
-        children: "Сохранить",
-      }),
-    ),
-  )
-
-  // Hidden until there is something to say, so an empty status line does not add
-  // space under the section's list.
-  const statusNode = element("div", "display:none;font-size:12px;padding-top:6px;opacity:.75")
-  createEffect(() => {
-    const text = status()
-    statusNode.textContent = text
-    statusNode.style.display = text ? "block" : "none"
-  })
-
   const savedRows = element("div")
   createEffect(() => {
     const items = models()
@@ -1187,7 +1138,7 @@ function page(ctx) {
         element(
           "div",
           "padding:14px 16px;font-size:12.5px;opacity:.6",
-          "Пока пусто. Заполните поля выше и нажмите «Сохранить».",
+          "Пока пусто. Добавьте модель из каталога выше.",
         ),
       )
       return
@@ -1201,27 +1152,32 @@ function page(ctx) {
         bits.push("контекст " + tokens(item.context))
         bits.push("выход " + tokens(item.output))
       }
-      const description = bits.join(" · ")
+      const actions = element("div", "display:flex;align-items:center;gap:8px")
+      actions.appendChild(
+        createComponent(ui.Button, {
+          size: "small",
+          variant: "neutral",
+          onClick: () => openEditModel(item),
+          children: "Изменить",
+        }),
+      )
+      actions.appendChild(
+        createComponent(ui.Button, {
+          size: "small",
+          variant: "danger",
+          onClick: () => void removeItem(item),
+          children: "Удалить",
+        }),
+      )
       savedRows.appendChild(
         createComponent(ui.SettingsRow, {
           id: "cometapi-saved-" + item.provider + "-" + item.id,
           title: item.name || item.id,
-          description,
-          children: createComponent(ui.Button, {
-            variant: "danger",
-            size: "small",
-            onClick: () => void removeItem(item),
-            children: "Удалить",
-          }),
+          description: bits.join(" · "),
+          children: actions,
         }),
       )
     }
-  })
-
-  const addSection = createComponent(ui.SettingsSection, {
-    title: "Добавить модель",
-    children: addRows,
-    footer: statusNode,
   })
 
   const savedHeader = element("div", "display:flex;align-items:center;gap:8px")
@@ -1239,11 +1195,11 @@ function page(ctx) {
   )
   savedHeader.appendChild(savedAction)
 
-  // Only take part in the section's flex layout when there is an error, so an
-  // empty footer does not add extra space between sections.
+  // Only take part in the section's flex layout when there is something to say,
+  // so an empty footer does not add extra space between sections.
   const savedFooter = element("div", "display:none;font-size:12px;opacity:.75")
   createEffect(() => {
-    const text = loadError()
+    const text = loadError() || status()
     savedFooter.textContent = text
     savedFooter.style.display = text ? "block" : "none"
   })
@@ -1661,7 +1617,6 @@ function page(ctx) {
   body.appendChild(credentialsSection)
   body.appendChild(providerSection)
   body.appendChild(catalogSection)
-  body.appendChild(addSection)
   body.appendChild(savedBlock)
   body.appendChild(updateSection)
 
@@ -1686,16 +1641,10 @@ function setup(ctx) {
         keywords: "cometapi каталог модели список image video audio добавить",
       },
       {
-        id: "add",
-        title: "Добавить модель CometAPI",
-        description: "ID модели, контекст и выходные токены",
-        keywords: "cometapi model модель контекст токены добавить",
-      },
-      {
         id: "saved",
         title: "Сохранённые модели CometAPI",
-        description: "Список добавленных моделей и лимиты",
-        keywords: "cometapi список модели удалить",
+        description: "Список добавленных моделей, лимиты, изменение и удаление",
+        keywords: "cometapi список модели удалить изменить контекст токены",
       },
     ],
     render: () => page(ctx),

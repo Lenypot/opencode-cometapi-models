@@ -667,10 +667,16 @@ export default Plugin.define({
       if (typeof input?.modelID === "string" && input.modelID.trim()) target.modelID = input.modelID.trim()
       if (typeof input?.name === "string" && input.name.trim()) target.name = input.name.trim()
       if (isKind(input?.kind)) target.kind = input.kind
-      const context = num(input?.context)
-      const output = num(input?.output)
-      if (context !== undefined) target.context = context
-      if (output !== undefined) target.output = output
+      if (input?.clearContext) delete target.context
+      else {
+        const context = num(input?.context)
+        if (context !== undefined) target.context = context
+      }
+      if (input?.clearOutput) delete target.output
+      else {
+        const output = num(input?.output)
+        if (output !== undefined) target.output = output
+      }
       await apply()
       return target
     }
@@ -1097,6 +1103,8 @@ export default Plugin.define({
             name: { type: "string", description: "Display name" },
             context: { type: "number", description: "Context window in tokens (text models)" },
             output: { type: "number", description: "Max output tokens (text models)" },
+            clearContext: { type: "boolean", description: "Remove the context override" },
+            clearOutput: { type: "boolean", description: "Remove the output override" },
           },
           required: ["id"],
           additionalProperties: false,

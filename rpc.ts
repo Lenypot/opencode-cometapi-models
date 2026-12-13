@@ -206,6 +206,8 @@ const setInputSchema = {
     kind: { type: "string" },
     context: { type: "number" },
     output: { type: "number" },
+    clearContext: { type: "boolean" },
+    clearOutput: { type: "boolean" },
   },
   required: ["id"],
   additionalProperties: false,
