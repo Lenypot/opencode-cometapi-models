@@ -306,29 +306,19 @@ const TYPE_CHIPS = [
   { value: "audio", label: "Аудио" },
 ]
 
-const FAMILIES = [
-  { value: "all", label: "Все" },
-  { value: "claude", label: "Claude" },
-  { value: "openai", label: "ChatGPT" },
-  { value: "gemini", label: "Gemini" },
-  { value: "deepseek", label: "DeepSeek" },
-  { value: "other", label: "Другие" },
-]
-
-const FAMILY_LABELS = {
-  claude: "Claude",
-  openai: "ChatGPT",
-  gemini: "Gemini",
-  deepseek: "DeepSeek",
-  other: "Другое",
-}
-
-const FAMILY_COLORS = {
-  claude: { background: "rgba(217,119,87,.16)", color: "#e08e70" },
-  openai: { background: "rgba(16,163,127,.16)", color: "#35c69b" },
-  gemini: { background: "rgba(66,133,244,.18)", color: "#7aa7ff" },
-  deepseek: { background: "rgba(77,107,254,.18)", color: "#8b9dff" },
-  other: { background: "rgba(255,255,255,.07)", color: "var(--v2-text-text-muted)" },
+function providerColor(name) {
+  const known = {
+    OpenAI: { background: "rgba(16,163,127,.16)", color: "#35c69b" },
+    Anthropic: { background: "rgba(217,119,87,.16)", color: "#e08e70" },
+    Google: { background: "rgba(66,133,244,.18)", color: "#7aa7ff" },
+    DeepSeek: { background: "rgba(77,107,254,.18)", color: "#8b9dff" },
+  }
+  if (known[name]) return known[name]
+  let hash = 0
+  const text = String(name || "other")
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) >>> 0
+  const hue = hash % 360
+  return { background: `hsla(${hue}, 65%, 60%, .18)`, color: `hsl(${hue}, 70%, 72%)` }
 }
 
 function message(error) {
@@ -1038,7 +1028,8 @@ function page(ctx) {
     const family = catalogFamilyFilter()
     return catalog().filter((item) => {
       if (kind !== "all" && item.kind !== kind) return false
-      if (family !== "all" && item.family !== family) return false
+      const itemFamily = item.provider || "Другое"
+      if (family !== "all" && itemFamily !== family) return false
       if (!query) return true
       const haystack = [item.id, item.name, item.provider, item.description, ...(item.features || [])]
         .join(" ")
@@ -1425,14 +1416,22 @@ function page(ctx) {
   createEffect(() => {
     catalogFamilyBar.textContent = ""
     catalogFamilyBar.appendChild(element("span", "font-size:12px;opacity:.55;margin-right:2px", "Семейство"))
-    for (const option of FAMILIES) {
-      const count =
-        option.value === "all"
-          ? catalog().length
-          : catalog().filter((item) => item.family === option.value).length
+    const groups = new Map()
+    for (const item of catalog()) {
+      const key = item.provider || "Другое"
+      groups.set(key, (groups.get(key) || 0) + 1)
+    }
+    const options = [...groups.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ru"))
+    catalogFamilyBar.appendChild(
+      chip("Все " + catalog().length, catalogFamilyFilter() === "all", () => {
+        setCatalogFamilyFilter("all")
+        setCatalogVisible(40)
+      }),
+    )
+    for (const [name, count] of options) {
       catalogFamilyBar.appendChild(
-        chip(option.label + (count ? " " + count : ""), catalogFamilyFilter() === option.value, () => {
-          setCatalogFamilyFilter(option.value)
+        chip(name + " " + count, catalogFamilyFilter() === name, () => {
+          setCatalogFamilyFilter(name)
           setCatalogVisible(40)
         }),
       )
@@ -1500,15 +1499,15 @@ function page(ctx) {
       }
       const copy = element("div", "flex:1;min-width:0;display:flex;flex-direction:column;gap:2px")
       const nameLine = element("div", "display:flex;align-items:center;gap:6px;min-width:0")
-      const family = item.family || "other"
-      const colors = FAMILY_COLORS[family] || FAMILY_COLORS.other
+      const family = item.provider || "Другое"
+      const colors = providerColor(family)
       const familyBadge = element(
         "span",
         "flex:none;font-size:10.5px;font-weight:600;line-height:18px;padding:0 7px;border-radius:999px;background:" +
           colors.background +
           ";color:" +
           colors.color,
-        FAMILY_LABELS[family] || "Другое",
+        family,
       )
       const kindBadge = element(
         "span",
