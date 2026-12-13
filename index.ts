@@ -1,8 +1,8 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "node:fs"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { Models } from "./rpc"
 
 /**
@@ -18,13 +18,55 @@ import { Models } from "./rpc"
  * fresh machine work with one variable: COMETAPI_API_KEY.
  */
 
+type Kind = "text" | "image" | "video" | "audio"
+
 type Entry = {
   provider?: string
   id: string
   modelID?: string
   name?: string
+  kind?: Kind
   context?: number
   output?: number
+}
+
+const KINDS: readonly Kind[] = ["text", "image", "video", "audio"]
+
+function isKind(value: unknown): value is Kind {
+  return typeof value === "string" && (KINDS as readonly string[]).includes(value)
+}
+
+function mediaInput(kind: Kind): string[] {
+  if (kind === "image") return ["text", "image"]
+  if (kind === "video") return ["text", "image", "video"]
+  if (kind === "audio") return ["text"]
+  return ["text"]
+}
+
+/** Point a model at its media type, or back at chat. */
+function applyKind(model: any, kind: Kind) {
+  if (kind === "text") {
+    model.type = "chat"
+    if (!model.capabilities) {
+      model.capabilities = { tools: true, input: ["text"], output: ["text"] }
+    } else {
+      model.capabilities.tools = true
+      if (!Array.isArray(model.capabilities.input) || model.capabilities.input.length === 0) {
+        model.capabilities.input = ["text"]
+      }
+      if (!Array.isArray(model.capabilities.output) || model.capabilities.output.length === 0) {
+        model.capabilities.output = ["text"]
+      }
+    }
+    return
+  }
+  model.type = kind
+  model.capabilities = {
+    ...(model.capabilities ?? {}),
+    tools: false,
+    input: mediaInput(kind),
+    output: [kind],
+  }
 }
 
 type ProviderSpec = {
@@ -102,6 +144,7 @@ function clean(entry: Entry): Entry {
   if (entry.provider) out.provider = String(entry.provider)
   if (entry.modelID) out.modelID = String(entry.modelID)
   if (entry.name) out.name = String(entry.name)
+  if (isKind(entry.kind)) out.kind = entry.kind
   if (typeof entry.context === "number") out.context = entry.context
   if (typeof entry.output === "number") out.output = entry.output
   return out
@@ -151,6 +194,7 @@ function dto(entry: Entry) {
     provider: entry.provider ?? DEFAULT_PROVIDER,
     id: entry.id,
     modelID: entry.modelID ?? entry.id,
+    kind: entry.kind ?? "text",
   }
   if (entry.name) out.name = entry.name
   if (typeof entry.context === "number") out.context = entry.context
@@ -564,6 +608,7 @@ export default Plugin.define({
       target.provider = providerID
       if (typeof input?.modelID === "string" && input.modelID.trim()) target.modelID = input.modelID.trim()
       if (typeof input?.name === "string" && input.name.trim()) target.name = input.name.trim()
+      if (isKind(input?.kind)) target.kind = input.kind
       const context = num(input?.context)
       const output = num(input?.output)
       if (context !== undefined) target.context = context
@@ -707,12 +752,14 @@ export default Plugin.define({
     await ctx.model.transform((editor) => {
       for (const [providerID, list] of groups()) {
         for (const entry of list) {
-          const context = typeof entry.context === "number" ? entry.context : undefined
-          const output = typeof entry.output === "number" ? entry.output : undefined
+          const kind = entry.kind ?? "text"
+          const context = kind === "text" && typeof entry.context === "number" ? entry.context : undefined
+          const output = kind === "text" && typeof entry.output === "number" ? entry.output : undefined
           const model = editor.get(providerID, entry.id) as any
           if (model) {
             if (entry.name) model.name = entry.name
             if (entry.modelID) model.modelID = Model.ID.make(entry.modelID)
+            applyKind(model, kind)
             if (!model.limit) model.limit = {}
             if (context !== undefined) model.limit.context = context
             if (output !== undefined) model.limit.output = output
@@ -723,6 +770,7 @@ export default Plugin.define({
             draft.modelID = Model.ID.make(entry.modelID ?? entry.id)
             draft.name = entry.name ?? entry.id
             draft.enabled = true
+            applyKind(draft, kind)
             if (!draft.limit) draft.limit = {}
             if (context !== undefined) draft.limit.context = context
             if (output !== undefined) draft.limit.output = output
@@ -944,16 +992,22 @@ export default Plugin.define({
           "Add a model ID to a provider or update its context window and output token limit. " +
           "Use it whenever the user asks to add a model, change context tokens, change max output tokens, or rename a model. " +
           "Provider defaults to cometapi; use cometapi-claude for the Anthropic-format provider. " +
+          "kind is text for chat, image, video or audio for media generation. " +
           "Existing models from opencode.json can be updated the same way.",
         input: {
           type: "object",
           properties: {
             id: { type: "string", description: "Model ID as used in OpenCode, for example deepseek-v4.1-flash" },
             provider: { type: "string", description: "Provider ID. Defaults to cometapi" },
+            kind: {
+              type: "string",
+              enum: ["text", "image", "video", "audio"],
+              description: "text for chat, or image/video/audio for media generation. Defaults to text",
+            },
             modelID: { type: "string", description: "Model ID sent to the API when it differs from id" },
             name: { type: "string", description: "Display name" },
-            context: { type: "number", description: "Context window in tokens" },
-            output: { type: "number", description: "Max output tokens" },
+            context: { type: "number", description: "Context window in tokens (text models)" },
+            output: { type: "number", description: "Max output tokens (text models)" },
           },
           required: ["id"],
           additionalProperties: false,
@@ -961,8 +1015,15 @@ export default Plugin.define({
         options: { namespace: "models", codemode: true },
         execute: async (input: any) => {
           const target = await upsert(input)
+          const kind = target.kind ?? "text"
+          const detail =
+            kind === "text"
+              ? `context ${fmt(target.context)}, output ${fmt(target.output)}`
+              : `kind ${kind}`
           return {
-            content: `Saved ${target.provider}/${target.id} (context ${fmt(target.context)}, output ${fmt(target.output)}). Pick it in /models.`,
+            content:
+              `Saved ${target.provider}/${target.id} (${detail}). ` +
+              (kind === "text" ? "Pick it in /models." : "Use it from the media generation tools."),
           }
         },
       })
@@ -990,19 +1051,118 @@ export default Plugin.define({
 
       editor.add({
         name: "list",
-        description: "List every custom model entry and its context/output limits.",
+        description: "List every custom model entry, its kind and its context/output limits.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { namespace: "models", codemode: true },
         execute: async () => {
           if (entries.length === 0) return { content: "No custom models yet. Add one in Settings or with models_set." }
           const lines = entries.map((entry) => {
+            const kind = entry.kind ?? "text"
             const bits = [`${entry.provider ?? DEFAULT_PROVIDER}/${entry.id}`]
             if (entry.name) bits.push(`name ${entry.name}`)
-            bits.push(`context ${fmt(entry.context)}`)
-            bits.push(`output ${fmt(entry.output)}`)
+            bits.push(`kind ${kind}`)
+            if (kind === "text") {
+              bits.push(`context ${fmt(entry.context)}`)
+              bits.push(`output ${fmt(entry.output)}`)
+            }
             return `- ${bits.join(", ")}`
           })
           return { content: lines.join("\n") }
+        },
+      })
+
+      editor.add({
+        name: "media_audio",
+        description:
+          "Generate speech audio with a CometAPI audio model and save it as a file. " +
+          "Use it when the user asks for narration, voice-over or text-to-speech. " +
+          "Image and video generation use OpenCode's generate_image and generate_video tools " +
+          "with models added under the image or video kind.",
+        input: {
+          type: "object",
+          properties: {
+            text: { type: "string", description: "Text to speak" },
+            model: {
+              type: "string",
+              description: "Audio model ID. Defaults to the first audio model in the plugin, or tts-1",
+            },
+            voice: { type: "string", description: "Voice name, default alloy" },
+            format: {
+              type: "string",
+              enum: ["mp3", "opus", "aac", "flac", "wav", "pcm"],
+              description: "Output audio format. Defaults to mp3",
+            },
+            speed: { type: "number", description: "Speech speed between 0.25 and 4.0" },
+          },
+          required: ["text"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (input: any) => {
+          const text = String(input?.text ?? "").trim()
+          if (!text) throw new Error("text is required")
+          if (!apiKey) {
+            throw new Error(`Ключ CometAPI не найден. Задайте его в Настройки → CometAPI модели или в ${apiKeyEnv}.`)
+          }
+          const audioModels = entries.filter((entry) => (entry.kind ?? "text") === "audio")
+          const fallback = audioModels[0]
+          const model =
+            (typeof input?.model === "string" && input.model.trim()) ||
+            fallback?.modelID ||
+            fallback?.id ||
+            "tts-1"
+          const format = ["mp3", "opus", "aac", "flac", "wav", "pcm"].includes(input?.format)
+            ? input.format
+            : "mp3"
+          const voice = typeof input?.voice === "string" && input.voice.trim() ? input.voice.trim() : "alloy"
+          const speed = amount(input?.speed, 1)
+          const body: Record<string, unknown> = {
+            model,
+            input: text,
+            voice,
+            response_format: format,
+            speed: Math.min(4, Math.max(0.25, speed)),
+          }
+          let response: Response
+          try {
+            response = await fetch(`${openaiBaseURL}/audio/speech`, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${apiKey}`,
+                "content-type": "application/json",
+                accept: "audio/*",
+              },
+              body: JSON.stringify(body),
+              signal: AbortSignal.timeout(180000),
+            })
+          } catch (error) {
+            const name = error instanceof Error ? error.name : ""
+            throw new Error(`Не удалось связаться с CometAPI${name === "TimeoutError" ? ": истекло время ожидания" : "."}`)
+          }
+          if (!response.ok) {
+            const detail = await response.text().catch(() => "")
+            throw new Error(
+              `CometAPI вернул ${response.status}${detail ? ": " + detail.replace(/\s+/g, " ").slice(0, 240) : ""}`,
+            )
+          }
+          const bytes = Buffer.from(await response.arrayBuffer())
+          const dir = join(homedir(), ".cache", "opencode", "cometapi-media")
+          mkdirSync(dir, { recursive: true })
+          const path = join(dir, `audio-${Date.now()}.${format === "pcm" ? "pcm" : format}`)
+          writeFileSync(path, bytes)
+          const mime = response.headers.get("content-type")?.split(";")[0] || (format === "mp3" ? "audio/mpeg" : `audio/${format}`)
+          return {
+            content: [
+              { type: "text" as const, text: `Аудио сохранено: ${path}` },
+              {
+                type: "file" as const,
+                uri: pathToFileURL(path).href,
+                mime,
+                name: basename(path),
+              },
+            ],
+            metadata: { path, model, voice, format, bytes: bytes.length },
+          }
         },
       })
     })

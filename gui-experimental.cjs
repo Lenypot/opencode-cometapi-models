@@ -46,6 +46,7 @@ const RPC = {
                 id: { type: "string" },
                 modelID: { type: "string" },
                 name: { type: "string" },
+                kind: { type: "string" },
                 context: { type: "number" },
                 output: { type: "number" },
               },
@@ -66,6 +67,7 @@ const RPC = {
           provider: { type: "string" },
           modelID: { type: "string" },
           name: { type: "string" },
+          kind: { type: "string" },
           context: { type: "number" },
           output: { type: "number" },
         },
@@ -245,6 +247,20 @@ const PROVIDERS = [
   { value: "cometapi", label: "CometAPI — OpenAI-формат" },
   { value: "cometapi-claude", label: "CometAPI — Anthropic-формат" },
 ]
+
+const KINDS = [
+  { value: "text", label: "Текст / чат" },
+  { value: "image", label: "Изображения" },
+  { value: "video", label: "Видео" },
+  { value: "audio", label: "Аудио" },
+]
+
+const KIND_LABELS = {
+  text: "текст",
+  image: "изображение",
+  video: "видео",
+  audio: "аудио",
+}
 
 function message(error) {
   if (!error) return "неизвестная ошибка"
@@ -623,6 +639,7 @@ function page(ctx) {
   const [models, setModels] = createSignal([])
   const [loadError, setLoadError] = createSignal("")
   const [provider, setProvider] = createSignal("cometapi")
+  const [kind, setKind] = createSignal("text")
   const [id, setId] = createSignal("")
   const [apiId, setApiId] = createSignal("")
   const [name, setName] = createSignal("")
@@ -882,6 +899,7 @@ function page(ctx) {
       await call("set", {
         id: value,
         provider: provider().trim() || "cometapi",
+        kind: kind(),
         modelID: apiId().trim() || undefined,
         name: name().trim() || undefined,
         context: toNumber(context()),
@@ -949,6 +967,21 @@ function page(ctx) {
   )
   addRows.appendChild(
     row(
+      "cometapi-model-kind",
+      "Тип модели",
+      "Текст, изображение, видео или аудио. Медиа-модели используются инструментами генерации OpenCode.",
+      createComponent(ui.Select, {
+        label: "Тип модели",
+        options: KINDS,
+        get value() {
+          return kind()
+        },
+        onChange: (value) => setKind(value),
+      }),
+    ),
+  )
+  addRows.appendChild(
+    row(
       "cometapi-model-id",
       "ID модели",
       "Как модель называется в OpenCode, например deepseek-v4.1-flash",
@@ -971,22 +1004,25 @@ function page(ctx) {
       textField("Название", name, setName, "необязательно"),
     ),
   )
-  addRows.appendChild(
-    row(
-      "cometapi-model-context",
-      "Контекст, токенов",
-      "Пусто — значение по умолчанию",
-      textField("Контекст, токенов", context, setContext, "например 200000"),
-    ),
+  const contextRow = row(
+    "cometapi-model-context",
+    "Контекст, токенов",
+    "Пусто — значение по умолчанию",
+    textField("Контекст, токенов", context, setContext, "например 200000"),
   )
-  addRows.appendChild(
-    row(
-      "cometapi-model-output",
-      "Выход, токенов",
-      "Максимум токенов в ответе. Пусто — по умолчанию",
-      textField("Выход, токенов", output, setOutput, "например 32000"),
-    ),
+  const outputRow = row(
+    "cometapi-model-output",
+    "Выход, токенов",
+    "Максимум токенов в ответе. Пусто — по умолчанию",
+    textField("Выход, токенов", output, setOutput, "например 32000"),
   )
+  addRows.appendChild(contextRow)
+  addRows.appendChild(outputRow)
+  createEffect(() => {
+    const show = kind() === "text" ? "" : "none"
+    contextRow.style.display = show
+    outputRow.style.display = show
+  })
   addRows.appendChild(
     row(
       "cometapi-model-save",
@@ -1026,11 +1062,15 @@ function page(ctx) {
       return
     }
     for (const item of items) {
-      const description = [
-        item.provider + "/" + item.id,
-        "контекст " + tokens(item.context),
-        "выход " + tokens(item.output),
-      ].join(" · ")
+      const bits = [item.provider + "/" + item.id]
+      const itemKind = item.kind || "text"
+      if (itemKind !== "text") {
+        bits.push(KIND_LABELS[itemKind] || itemKind)
+      } else {
+        bits.push("контекст " + tokens(item.context))
+        bits.push("выход " + tokens(item.output))
+      }
+      const description = bits.join(" · ")
       savedRows.appendChild(
         createComponent(ui.SettingsRow, {
           id: "cometapi-saved-" + item.provider + "-" + item.id,

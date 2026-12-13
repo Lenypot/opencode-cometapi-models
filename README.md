@@ -2,11 +2,12 @@
 
 [![npm](https://img.shields.io/npm/v/opencode-cometapi-models.svg)](https://www.npmjs.com/package/opencode-cometapi-models)
 
-Add CometAPI model IDs and change their **context window** and **max output tokens**
-without editing `opencode.json`. Comes with two settings pages in **OpenCode Desktop** —
-**Настройки → CometAPI модели** and **Настройки → CometAPI баланс** — plus chat tools for
-the TUI and code mode. The balance page shows account balance, daily spend, per-key usage
-and key limits from your CometAPI key.
+Add CometAPI models for chat, images, video and audio, and set the context window and
+max output tokens for chat models, without editing `opencode.json`. Comes with two
+settings pages in **OpenCode Desktop** — **Настройки → CometAPI модели** and
+**Настройки → CometAPI баланс** — plus chat tools for the TUI and code mode. The balance
+page shows account balance, daily spend, per-key usage and key limits from your CometAPI
+key.
 
 Works with any OpenAI-compatible CometAPI endpoint, and optionally with the
 Anthropic-format endpoint for Claude models.
@@ -202,17 +203,19 @@ Pick one of these:
 
 ## Use
 
-**Desktop:** Настройки → **CometAPI модели**. Fill in the provider, model ID and
-optionally context/output tokens, then press «Сохранить». Saved models are listed below
-with their limits and a delete button; new IDs appear in `/models` right away.
-Настройки → **CometAPI баланс** opens the balance dashboard described above.
+**Desktop:** Настройки → **CometAPI модели**. Fill in the provider, model type (text,
+image, video or audio), model ID and, for text, optionally context/output tokens, then
+press «Сохранить». Saved models are listed below with their kind and limits; text model
+IDs appear in `/models` right away. Настройки → **CometAPI баланс** opens the balance
+dashboard described above.
 
 **TUI / chat:** just ask, or call the tools:
 
 ```text
-models_set   { id, provider?, modelID?, name?, context?, output? }
+models_set   { id, provider?, kind?, modelID?, name?, context?, output? }
 models_list  { }
 models_remove{ id, provider? }
+media_audio  { text, model?, voice?, format?, speed? }
 ```
 
 Example: `/models` after adding `gemini-3-flash` with context `1000000` and output `128000`.
@@ -225,12 +228,31 @@ The saved list is a plain JSON file:
 
 Copy that file to another machine to carry your models over.
 
+## Media models
+
+Set **Тип модели** when adding a model:
+
+- **Текст / чат** — a normal chat model; context and output limits apply.
+- **Изображение** — the model gets type `image`. OpenCode offers its `generate_image`
+  tool while a connected provider has an image model; ask the agent to draw or generate
+  an image.
+- **Видео** — type `video`. OpenCode offers `generate_video` the same way.
+- **Аудио** — type `audio`. The plugin exposes `media_audio`, a text-to-speech tool that
+  calls CometAPI `POST /v1/audio/speech`. Add a TTS model such as `tts-1` or
+  `gpt-4o-mini-tts`, then ask for narration or a voice-over. Audio files are saved under
+  `~/.cache/opencode/cometapi-media/`.
+
+Media models do not appear in the chat model picker — they are used by the media tools.
+Image and video generation depend on what the CometAPI provider supports for that model.
+
 ## Format
 
 ```json
 [
   { "provider": "cometapi", "id": "deepseek-v4.1-flash", "context": 1000000, "output": 128000 },
-  { "provider": "cometapi", "id": "gemini-3-flash", "context": 1000000, "output": 128000 }
+  { "provider": "cometapi", "id": "gemini-3-flash", "context": 1000000, "output": 128000 },
+  { "provider": "cometapi", "id": "gpt-image-1", "kind": "image" },
+  { "provider": "cometapi", "id": "tts-1", "kind": "audio" }
 ]
 ```
 
