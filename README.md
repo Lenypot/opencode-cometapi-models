@@ -209,6 +209,11 @@ press «Сохранить». Saved models are listed below with their kind and 
 IDs appear in `/models` right away. Настройки → **CometAPI баланс** opens the balance
 dashboard described above.
 
+**Catalog:** the same page has **Каталог CometAPI** — the public CometAPI model list
+fetched without opening the website. Pick a type, search by ID, name or provider, choose
+the target format (OpenAI or Anthropic) and press «Добавить». The catalog is cached for
+10 minutes; «Обновить» fetches it again.
+
 **TUI / chat:** just ask, or call the tools:
 
 ```text

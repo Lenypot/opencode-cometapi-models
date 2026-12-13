@@ -162,6 +162,39 @@ const setCredentialsInputSchema = {
   additionalProperties: false,
 } as const
 
+const catalogInputSchema = {
+  type: "object",
+  properties: { refresh: { type: "boolean" } },
+  additionalProperties: false,
+} as const
+
+const catalogModelSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    provider: { type: "string" },
+    kind: { type: "string" },
+    context: { type: "number" },
+    output: { type: "number" },
+    description: { type: "string" },
+    features: { type: "array", items: { type: "string" } },
+    pricing: { type: "string" },
+  },
+  required: ["id", "name", "provider", "kind", "context", "output", "description", "features", "pricing"],
+  additionalProperties: false,
+} as const
+
+const catalogOutputSchema = {
+  type: "object",
+  properties: {
+    fetchedAt: { type: "string" },
+    models: { type: "array", items: catalogModelSchema },
+  },
+  required: ["fetchedAt", "models"],
+  additionalProperties: false,
+} as const
+
 const setInputSchema = {
   type: "object",
   properties: {
@@ -252,6 +285,10 @@ export const Models = Rpc.define({
     setCredentials: {
       input: setCredentialsInputSchema,
       output: credentialsOutputSchema,
+    },
+    catalog: {
+      input: catalogInputSchema,
+      output: catalogOutputSchema,
     },
   },
   events: {},

@@ -29,6 +29,33 @@ const CREDENTIALS_SCHEMA = {
   additionalProperties: false,
 }
 
+const CATALOG_MODEL_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    provider: { type: "string" },
+    kind: { type: "string" },
+    context: { type: "number" },
+    output: { type: "number" },
+    description: { type: "string" },
+    features: { type: "array", items: { type: "string" } },
+    pricing: { type: "string" },
+  },
+  required: ["id", "name", "provider", "kind", "context", "output", "description", "features", "pricing"],
+  additionalProperties: false,
+}
+
+const CATALOG_SCHEMA = {
+  type: "object",
+  properties: {
+    fetchedAt: { type: "string" },
+    models: { type: "array", items: CATALOG_MODEL_SCHEMA },
+  },
+  required: ["fetchedAt", "models"],
+  additionalProperties: false,
+}
+
 const RPC = {
   id: "cometapi.model-manager",
   methods: {
@@ -238,6 +265,14 @@ const RPC = {
         additionalProperties: false,
       },
       output: CREDENTIALS_SCHEMA,
+    },
+    catalog: {
+      input: {
+        type: "object",
+        properties: { refresh: { type: "boolean" } },
+        additionalProperties: false,
+      },
+      output: CATALOG_SCHEMA,
     },
   },
   events: {},
@@ -691,6 +726,17 @@ function page(ctx) {
   const [accessTokenBusy, setAccessTokenBusy] = createSignal(false)
   const [credentialsStatus, setCredentialsStatus] = createSignal("")
 
+  const [catalog, setCatalog] = createSignal([])
+  const [catalogAt, setCatalogAt] = createSignal("")
+  const [catalogError, setCatalogError] = createSignal("")
+  const [catalogLoading, setCatalogLoading] = createSignal(false)
+  const [catalogQuery, setCatalogQuery] = createSignal("")
+  const [catalogKind, setCatalogKind] = createSignal("all")
+  const [catalogProvider, setCatalogProvider] = createSignal("cometapi")
+  const [catalogVisible, setCatalogVisible] = createSignal(40)
+  const [catalogStatus, setCatalogStatus] = createSignal("")
+  const [addingCatalog, setAddingCatalog] = createSignal("")
+
   const loadCredentials = async (attempt = 0) => {
     try {
       setCredentials(await call("credentials", {}))
@@ -927,6 +973,63 @@ function page(ctx) {
       await refresh()
     } catch (error) {
       setStatus("Ошибка: " + message(error))
+    }
+  }
+
+  const loadCatalog = async (force = false, attempt = 0) => {
+    if (catalogLoading()) return
+    setCatalogLoading(true)
+    setCatalogError("")
+    try {
+      const result = await call("catalog", { refresh: force })
+      setCatalog(Array.isArray(result && result.models) ? result.models : [])
+      setCatalogAt((result && result.fetchedAt) || "")
+      setCatalogVisible(40)
+    } catch (error) {
+      if (attempt < 8 && /unavailable/i.test(message(error))) {
+        setTimeout(() => void loadCatalog(force, attempt + 1), 700)
+        return
+      }
+      setCatalogError(message(error))
+    } finally {
+      setCatalogLoading(false)
+    }
+  }
+  void loadCatalog()
+
+  const catalogMatches = () => {
+    const query = catalogQuery().trim().toLowerCase()
+    const kind = catalogKind()
+    return catalog().filter((item) => {
+      if (kind !== "all" && item.kind !== kind) return false
+      if (!query) return true
+      const haystack = [item.id, item.name, item.provider, item.description, ...(item.features || [])]
+        .join(" ")
+        .toLowerCase()
+      return haystack.includes(query)
+    })
+  }
+
+  const addCatalogModel = async (item) => {
+    if (addingCatalog()) return
+    setAddingCatalog(item.id)
+    setCatalogStatus("Добавляю " + item.id + "…")
+    try {
+      await call("set", {
+        id: item.id,
+        provider: catalogProvider(),
+        kind: item.kind,
+        modelID: item.id,
+        name: item.name || item.id,
+        context: item.kind === "text" && item.context > 0 ? item.context : undefined,
+        output: item.kind === "text" && item.output > 0 ? item.output : undefined,
+      })
+      await refresh()
+      setCatalogStatus("Добавлена: " + item.id)
+    } catch (error) {
+      setCatalogStatus("Ошибка: " + message(error))
+    } finally {
+      setAddingCatalog("")
     }
   }
 
@@ -1203,6 +1306,187 @@ function page(ctx) {
     }),
   })
 
+  const catalogSearch = createComponent(ui.TextInput, {
+    type: "search",
+    label: "Поиск моделей CometAPI",
+    placeholder: "ID, название или провайдер",
+    get value() {
+      return catalogQuery()
+    },
+    onInput: (value) => {
+      setCatalogQuery(value)
+      setCatalogVisible(40)
+    },
+  })
+  const catalogKindSelect = createComponent(ui.Select, {
+    label: "Тип модели",
+    options: [{ value: "all", label: "Все типы" }, ...KINDS],
+    get value() {
+      return catalogKind()
+    },
+    onChange: (value) => {
+      setCatalogKind(value)
+      setCatalogVisible(40)
+    },
+  })
+  const catalogProviderSelect = createComponent(ui.Select, {
+    label: "Куда добавлять",
+    options: [
+      { value: "cometapi", label: "CometAPI — OpenAI-формат" },
+      { value: "cometapi-claude", label: "CometAPI — Anthropic-формат" },
+    ],
+    get value() {
+      return catalogProvider()
+    },
+    onChange: (value) => setCatalogProvider(value),
+  })
+  const catalogRefresh = createComponent(ui.Button, {
+    size: "small",
+    variant: "neutral",
+    icon: "refresh",
+    get busy() {
+      return catalogLoading()
+    },
+    onClick: () => void loadCatalog(true),
+    children: "Обновить",
+  })
+
+  const catalogRows = element("div")
+  catalogRows.appendChild(
+    row("cometapi-catalog-search", "Поиск", "По ID, названию или провайдеру", catalogSearch),
+  )
+  catalogRows.appendChild(
+    row("cometapi-catalog-kind", "Тип", "Текст, изображение, видео или аудио", catalogKindSelect),
+  )
+  catalogRows.appendChild(
+    row("cometapi-catalog-provider", "Куда добавлять", "OpenAI- или Anthropic-формат CometAPI", catalogProviderSelect),
+  )
+  catalogRows.appendChild(
+    row("cometapi-catalog-refresh", "Каталог", "Публичный список моделей, кешируется на 10 минут", catalogRefresh),
+  )
+
+  const catalogList = element("div", "display:flex;flex-direction:column;max-height:420px;overflow:auto;margin-top:12px")
+  createEffect(() => {
+    const items = catalog()
+    const matches = catalogMatches()
+    const provider = catalogProvider()
+    const visible = catalogVisible()
+    const loading = catalogLoading()
+    const failure = catalogError()
+    const adding = addingCatalog()
+    catalogList.textContent = ""
+    if (loading && items.length === 0) {
+      catalogList.appendChild(
+        element("div", "padding:12px 0;font-size:12.5px;opacity:.65", "Загружаю каталог CometAPI…"),
+      )
+      return
+    }
+    if (failure && items.length === 0) {
+      catalogList.appendChild(
+        element("div", "padding:12px 0;font-size:12.5px;color:var(--v2-state-fg-danger)", "Не удалось загрузить каталог: " + failure),
+      )
+      return
+    }
+    if (matches.length === 0) {
+      catalogList.appendChild(element("div", "padding:12px 0;font-size:12.5px;opacity:.6", "Ничего не найдено."))
+      return
+    }
+    for (const item of matches.slice(0, visible)) {
+      const rowEl = element(
+        "div",
+        "display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--v2-border-border-muted)",
+      )
+      const copy = element("div", "flex:1;min-width:0")
+      const nameLine = element("div", "font-size:13px;font-weight:530;white-space:nowrap;overflow:hidden;text-overflow:ellipsis")
+      nameLine.textContent = item.name || item.id
+      if (item.description) nameLine.title = item.description
+      const metaBits = [item.provider, KIND_LABELS[item.kind] || item.kind]
+      if (item.kind === "text" && item.context > 0) metaBits.push("контекст " + tokens(item.context))
+      if (item.kind === "text" && item.output > 0) metaBits.push("выход " + tokens(item.output))
+      if (item.pricing) metaBits.push(item.pricing)
+      const meta = element("div", "font-size:12px;opacity:.62;white-space:nowrap;overflow:hidden;text-overflow:ellipsis")
+      meta.textContent = metaBits.filter(Boolean).join(" · ")
+      const idLine = element(
+        "div",
+        "font-size:11.5px;opacity:.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
+        item.id,
+      )
+      copy.appendChild(nameLine)
+      copy.appendChild(meta)
+      copy.appendChild(idLine)
+      rowEl.appendChild(copy)
+      const added = models().some(
+        (model) => model.provider === provider && (model.id === item.id || model.modelID === item.id),
+      )
+      rowEl.appendChild(
+        createComponent(ui.Button, {
+          size: "small",
+          variant: added ? "ghost" : "neutral",
+          get disabled() {
+            return added || Boolean(addingCatalog())
+          },
+          get busy() {
+            return addingCatalog() === item.id
+          },
+          onClick: () => void addCatalogModel(item),
+          children: added ? "Добавлена" : "Добавить",
+        }),
+      )
+      catalogList.appendChild(rowEl)
+    }
+    if (matches.length > visible) {
+      const more = element("div", "padding-top:10px")
+      more.appendChild(
+        createComponent(ui.Button, {
+          size: "small",
+          variant: "ghost",
+          onClick: () => setCatalogVisible(visible + 40),
+          children: "Показать ещё (" + (matches.length - visible) + ")",
+        }),
+      )
+      catalogList.appendChild(more)
+    }
+  })
+
+  const catalogFooter = element("div", "display:flex;flex-direction:column;gap:4px;font-size:12px;opacity:.65;padding-top:6px")
+  createEffect(() => {
+    const total = catalog().length
+    const shown = catalogMatches().length
+    catalogFooter.textContent = ""
+    if (total > 0) {
+      const time = catalogAt()
+        ? " · обновлено " +
+          new Date(catalogAt()).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+        : ""
+      catalogFooter.appendChild(
+        element("div", "", "В каталоге " + total + " моделей, под фильтр подходит " + shown + time),
+      )
+    }
+    if (catalogError() && total > 0) {
+      catalogFooter.appendChild(
+        element("div", "color:var(--v2-state-fg-warning)", "Не удалось обновить: " + catalogError()),
+      )
+    }
+    if (catalogStatus()) catalogFooter.appendChild(element("div", "", catalogStatus()))
+  })
+
+  const catalogBox = element("div")
+  catalogBox.appendChild(
+    element(
+      "div",
+      "font-size:12.5px;opacity:.65;padding:10px 0 6px",
+      "Публичный каталог CometAPI. Выберите тип, найдите модель и добавьте её в OpenCode.",
+    ),
+  )
+  catalogBox.appendChild(catalogRows)
+  catalogBox.appendChild(catalogList)
+
+  const catalogSection = createComponent(ui.SettingsSection, {
+    title: "Каталог CometAPI",
+    children: catalogBox,
+    footer: catalogFooter,
+  })
+
   const credentialsStatusNode = element("div", "display:none;font-size:12px;opacity:.75;padding-top:6px")
   createEffect(() => {
     const text = credentialsStatus()
@@ -1269,6 +1553,7 @@ function page(ctx) {
   const body = element("div", "display:flex;flex-direction:column;gap:32px")
   body.appendChild(credentialsSection)
   body.appendChild(providerSection)
+  body.appendChild(catalogSection)
   body.appendChild(addSection)
   body.appendChild(savedBlock)
   body.appendChild(updateSection)
@@ -1287,6 +1572,12 @@ function setup(ctx) {
     icon: "server",
     title: "CometAPI модели",
     entries: [
+      {
+        id: "catalog",
+        title: "Каталог моделей CometAPI",
+        description: "Список доступных моделей с добавлением в один клик",
+        keywords: "cometapi каталог модели список image video audio добавить",
+      },
       {
         id: "add",
         title: "Добавить модель CometAPI",

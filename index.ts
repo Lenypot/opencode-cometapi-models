@@ -139,6 +139,53 @@ function keyHint(value: string): string {
   return (value.startsWith("sk-") ? "sk-" : "") + "…" + tail
 }
 
+/** The public catalog does not always fill model_type; fall back to features and names. */
+function catalogKind(item: any): Kind {
+  const type = String(item?.model_type ?? "").toLowerCase()
+  if (type === "chat" || type === "text") return "text"
+  if (type === "image" || type === "video" || type === "audio") return type
+  const features = Array.isArray(item?.features) ? item.features.map((value: any) => String(value).toLowerCase()) : []
+  if (features.some((value: string) => value.includes("text-to-speech") || value.includes("text-to-audio"))) return "audio"
+  if (
+    features.some(
+      (value: string) =>
+        value.includes("text-to-image") || value.includes("image-to-image") || value.includes("image-generation"),
+    )
+  ) {
+    return "image"
+  }
+  if (
+    features.some(
+      (value: string) =>
+        value.includes("text-to-video") || value.includes("image-to-video") || value.includes("video-generation"),
+    )
+  ) {
+    return "video"
+  }
+  const text = `${item?.id ?? ""} ${item?.name ?? ""} ${item?.provider ?? ""}`.toLowerCase()
+  if (/(flux|seedream|seededit|dall-e|imagen|midjourney|ideogram|recraft|bria|nano-banana|image)/.test(text)) {
+    return "image"
+  }
+  if (/(kling|veo|sora|runway|wan-|vidu|seedance|hailuo|pixverse|luma|video)/.test(text)) return "video"
+  if (/(tts|speech|audio|suno|music|eleven)/.test(text)) return "audio"
+  return "text"
+}
+
+function catalogPrice(pricing: any): string {
+  if (!pricing || typeof pricing !== "object") return ""
+  if (pricing.per_request != null) return `$${pricing.per_request} / запрос`
+  if (pricing.per_second != null) return `$${pricing.per_second} / сек`
+  const input = pricing.input
+  const output = pricing.output
+  if (input == null && output == null) return ""
+  const parts: string[] = []
+  if (input != null) parts.push(`in $${input}`)
+  if (output != null) parts.push(`out $${output}`)
+  return parts.join(" · ") + (pricing.currency ? ` ${pricing.currency}` : "")
+}
+
+let catalogCache: { at: number; models: any[] } | undefined
+
 function clean(entry: Entry): Entry {
   const out: Entry = { id: String(entry.id).trim() }
   if (entry.provider) out.provider = String(entry.provider)
@@ -217,6 +264,8 @@ function fmt(value: number | undefined): string {
 
 const QUERY_URL = "https://query.cometapi.com/user/quota"
 const API_BASE = "https://api.cometapi.com"
+const CATALOG_URL = `${API_BASE}/api/models`
+const CATALOG_TTL = 10 * 60 * 1000
 /** CometAPI reports key grants in quota units; 1 USD = 500 000 units. */
 const QUOTA_PER_USD = 500000
 const BALANCE_TIMEOUT = 15000
@@ -937,6 +986,35 @@ export default Plugin.define({
       }
     }
 
+    /** Public CometAPI catalog, cached in memory so the page opens quickly. */
+    const loadCatalog = async (input: any) => {
+      if (!input?.refresh && catalogCache && Date.now() - catalogCache.at < CATALOG_TTL) {
+        return { fetchedAt: new Date(catalogCache.at).toISOString(), models: catalogCache.models }
+      }
+      const response = await fetchJSON(CATALOG_URL, {}, "Каталог")
+      const data: any[] = Array.isArray(response?.data) ? response.data : []
+      const models = data
+        .filter((item: any) => {
+          if (!item || !item.id || item.upcoming) return false
+          if (String(item.model_type ?? "").toLowerCase() === "embedding") return false
+          if (/embedding/i.test(String(item.id))) return false
+          return true
+        })
+        .map((item: any) => ({
+          id: String(item.id),
+          name: String(item.name || item.id),
+          provider: String(item.provider || item.provider_code || ""),
+          kind: catalogKind(item),
+          context: item.context_length == null ? 0 : Math.floor(amount(item.context_length)),
+          output: item.max_completion_tokens == null ? 0 : Math.floor(amount(item.max_completion_tokens)),
+          description: String(item.description || ""),
+          features: Array.isArray(item.features) ? item.features.map((value: any) => String(value)) : [],
+          pricing: catalogPrice(item.pricing),
+        }))
+      catalogCache = { at: Date.now(), models }
+      return { fetchedAt: new Date(catalogCache.at).toISOString(), models }
+    }
+
     // RPC used by the settings page in OpenCode Desktop.
     await ctx.rpc.register(Models, {
       list: async () => ({ models: entries.map(dto) as any }),
@@ -952,6 +1030,7 @@ export default Plugin.define({
       balance: async (input) => loadBalance(input?.days),
       credentials: async () => credentialsDTO(),
       setCredentials: async (input) => updateCredentials(input),
+      catalog: async (input) => loadCatalog(input),
       provider: async () => {
         let registered = false
         try {
