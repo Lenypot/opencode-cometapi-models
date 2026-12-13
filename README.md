@@ -210,9 +210,10 @@ IDs appear in `/models` right away. Настройки → **CometAPI балан
 dashboard described above.
 
 **Catalog:** the same page has **Каталог CometAPI** — the public CometAPI model list
-fetched without opening the website. Pick a type, search by ID, name or provider, choose
-the target format (OpenAI or Anthropic) and press «Добавить». The catalog is cached for
-10 minutes; «Обновить» fetches it again.
+fetched without opening the website. Search by ID, name or provider, filter by type and
+by family (Claude, ChatGPT, Gemini, DeepSeek, others), choose the target format (OpenAI
+or Anthropic) and press «Добавить». The catalog is cached for 10 minutes; «Обновить»
+fetches it again.
 
 **TUI / chat:** just ask, or call the tools:
 
