@@ -337,7 +337,7 @@ function message(error) {
 }
 
 function tokens(value) {
-  if (typeof value !== "number") return "по умолчанию"
+  if (typeof value !== "number") return "из провайдера"
   return value.toLocaleString("ru-RU")
 }
 
@@ -1147,13 +1147,13 @@ function page(ctx) {
   const contextRow = row(
     "cometapi-model-context",
     "Контекст, токенов",
-    "Пусто — значение по умолчанию",
+    "Пусто — не переопределять, будет значение провайдера",
     textField("Контекст, токенов", context, setContext, "например 200000"),
   )
   const outputRow = row(
     "cometapi-model-output",
     "Выход, токенов",
-    "Максимум токенов в ответе. Пусто — по умолчанию",
+    "Максимум токенов в ответе. Пусто — не переопределять, будет значение провайдера",
     textField("Выход, токенов", output, setOutput, "например 32000"),
   )
   addRows.appendChild(contextRow)
@@ -1586,9 +1586,12 @@ function page(ctx) {
     if (catalogStatus()) catalogFooter.appendChild(element("div", "", catalogStatus()))
   })
 
+  const catalogBox = element("div", "padding-block:14px")
+  catalogBox.appendChild(catalogPanel)
+
   const catalogSection = createComponent(ui.SettingsSection, {
     title: "Каталог CometAPI",
-    children: catalogPanel,
+    children: catalogBox,
     footer: catalogFooter,
   })
 

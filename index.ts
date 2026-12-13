@@ -268,7 +268,7 @@ function num(value: unknown): number | undefined {
 }
 
 function fmt(value: number | undefined): string {
-  return typeof value === "number" ? String(value) : "default"
+  return typeof value === "number" ? String(value) : "provider default"
 }
 
 const QUERY_URL = "https://query.cometapi.com/user/quota"

@@ -263,7 +263,9 @@ Image and video generation depend on what the CometAPI provider supports for tha
 ```
 
 `id` is the model ID OpenCode shows; `modelID` (optional) is what is sent to the API when
-the provider names it differently.
+the provider names it differently. An unset `context` or `output` is not an override: the
+plugin leaves the value OpenCode already has from the provider. For a custom ID without
+provider metadata, set both limits explicitly.
 
 ## Notes
 
