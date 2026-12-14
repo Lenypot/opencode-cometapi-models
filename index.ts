@@ -43,6 +43,17 @@ function mediaInput(kind: Kind): string[] {
   return ["text"]
 }
 
+/**
+ * OpenCode serves media through per-kind provider packages: a model on
+ * `openai-compatible` needs `openai-compatible/images` to be reachable from
+ * `generate_image`. Video has no such package, so nothing can be attached.
+ */
+function mediaPackage(kind: Kind): string | undefined {
+  if (kind === "image") return "@opencode/ai/providers/openai-compatible/images"
+  if (kind === "audio") return "@opencode/ai/providers/openai-compatible/speech"
+  return undefined
+}
+
 /** Point a model at its media type, or back at chat. */
 function applyKind(model: any, kind: Kind) {
   if (kind === "text") {
@@ -834,6 +845,9 @@ export default Plugin.define({
             if (entry.name) model.name = entry.name
             if (entry.modelID) model.modelID = Model.ID.make(entry.modelID)
             applyKind(model, kind)
+            const pkg = mediaPackage(kind)
+            if (pkg) model.package = pkg
+            else if (model.package) delete model.package
             if (!model.limit) model.limit = {}
             if (context !== undefined) model.limit.context = context
             if (output !== undefined) model.limit.output = output
@@ -845,6 +859,9 @@ export default Plugin.define({
             draft.name = entry.name ?? entry.id
             draft.enabled = true
             applyKind(draft, kind)
+            const pkg = mediaPackage(kind)
+            if (pkg) draft.package = pkg
+            else delete draft.package
             if (!draft.limit) draft.limit = {}
             if (context !== undefined) draft.limit.context = context
             if (output !== undefined) draft.limit.output = output

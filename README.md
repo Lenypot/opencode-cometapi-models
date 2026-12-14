@@ -241,10 +241,13 @@ The catalog assigns the media type automatically from the CometAPI model type. F
 manual entry the type is taken from `kind`:
 
 - **Текст / чат** — a normal chat model; context and output limits apply.
-- **Изображение** — the model gets type `image`. OpenCode offers its `generate_image`
+- **Изображение** — the model gets type `image` and the `openai-compatible/images`
+  package, which is what OpenCode needs to reach it. OpenCode offers its `generate_image`
   tool while a connected provider has an image model; ask the agent to draw or generate
   an image.
-- **Видео** — type `video`. OpenCode offers `generate_video` the same way.
+- **Видео** — type `video`. OpenCode offers `generate_video` the same way, but only for
+  providers that ship a video API — the OpenAI-compatible package has none, so CometAPI
+  video models cannot be called from OpenCode yet.
 - **Аудио** — type `audio`. The plugin exposes `media_audio`, a text-to-speech tool that
   calls CometAPI `POST /v1/audio/speech`. Add a TTS model such as `tts-1` or
   `gpt-4o-mini-tts`, then ask for narration or a voice-over. Audio files are saved under
