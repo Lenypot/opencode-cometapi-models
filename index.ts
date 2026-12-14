@@ -515,6 +515,11 @@ export default Plugin.define({
       join(ctx.location.directory, ".opencode", "opencode.jsonc"),
     ]
     const configuredProviders = providerIDsInConfig(configFiles)
+    // Providers registered here are owned by the saved model list: a model that was
+    // removed from the list must disappear from the picker instead of lingering.
+    const managedProviders = new Set(
+      providers.map((provider) => provider.id).filter((id) => !configuredProviders.has(id)),
+    )
     const pluginProviders = new Set<string>()
     let addedByPlugin = false
     await ctx.provider.transform((editor) => {
@@ -815,7 +820,11 @@ export default Plugin.define({
     }
 
     await ctx.model.transform((editor) => {
+      // Outside entries added through the model picker belong to OpenCode, not to
+      // the plugin: they stay visible but are never overridden from the store.
+      const saved = new Set<string>()
       for (const [providerID, list] of groups()) {
+        for (const entry of list) saved.add(providerID + "\u0000" + entry.id)
         for (const entry of list) {
           const kind = entry.kind ?? "text"
           const context = kind === "text" && typeof entry.context === "number" ? entry.context : undefined
@@ -840,6 +849,15 @@ export default Plugin.define({
             if (context !== undefined) draft.limit.context = context
             if (output !== undefined) draft.limit.output = output
           })
+        }
+      }
+      // A provider the plugin registered starts empty, so every model on it came
+      // from the store. Dropping the absent ones keeps the picker in sync with the
+      // settings page right after «Удалить».
+      for (const providerID of managedProviders) {
+        for (const model of editor.list(providerID)) {
+          const id = String(model.id ?? "")
+          if (id && !saved.has(providerID + "\u0000" + id)) editor.remove(providerID, id)
         }
       }
     })
