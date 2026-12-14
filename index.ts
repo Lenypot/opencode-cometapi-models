@@ -185,12 +185,15 @@ function catalogPrice(pricing: any): string {
 }
 
 function catalogFamily(item: any): string {
+  if (item?.provider) return String(item.provider)
+  return "Другое"
+}
+
+/** CometAPI serves Claude models through the Anthropic-format provider. */
+function catalogRoute(item: any): string {
   const text = `${item?.id ?? ""} ${item?.name ?? ""} ${item?.provider_code ?? ""} ${item?.provider ?? ""}`.toLowerCase()
-  if (/claude|anthropic/.test(text)) return "claude"
-  if (/gemini|google/.test(text)) return "gemini"
-  if (/deepseek/.test(text)) return "deepseek"
-  if (/\b(gpt|chatgpt|openai|o[134]|dall-e|sora|whisper)\b/.test(text)) return "openai"
-  return "other"
+  if (/claude|anthropic|sonnet|opus|haiku/.test(text)) return "cometapi-claude"
+  return "cometapi"
 }
 
 let catalogCache: { at: number; models: any[] } | undefined
@@ -464,8 +467,6 @@ function providerIDsInConfig(files: readonly string[]): Set<string> {
   }
   return ids
 }
-
-
 
 export default Plugin.define({
   id: "cometapi.model-manager",
@@ -1020,6 +1021,7 @@ export default Plugin.define({
           name: String(item.name || item.id),
           provider: String(item.provider || item.provider_code || ""),
           family: catalogFamily(item),
+          route: catalogRoute(item),
           kind: catalogKind(item),
           context: item.context_length == null ? 0 : Math.floor(amount(item.context_length)),
           output: item.max_completion_tokens == null ? 0 : Math.floor(amount(item.max_completion_tokens)),

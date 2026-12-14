@@ -36,6 +36,7 @@ const CATALOG_MODEL_SCHEMA = {
     name: { type: "string" },
     provider: { type: "string" },
     family: { type: "string" },
+    route: { type: "string" },
     kind: { type: "string" },
     context: { type: "number" },
     output: { type: "number" },
@@ -43,7 +44,7 @@ const CATALOG_MODEL_SCHEMA = {
     features: { type: "array", items: { type: "string" } },
     pricing: { type: "string" },
   },
-  required: ["id", "name", "provider", "family", "kind", "context", "output", "description", "features", "pricing"],
+  required: ["id", "name", "provider", "family", "route", "kind", "context", "output", "description", "features", "pricing"],
   additionalProperties: false,
 }
 
@@ -747,7 +748,6 @@ function page(ctx) {
   const [catalogQuery, setCatalogQuery] = createSignal("")
   const [catalogKind, setCatalogKind] = createSignal("all")
   const [catalogFamilyFilter, setCatalogFamilyFilter] = createSignal("all")
-  const [catalogProvider, setCatalogProvider] = createSignal("cometapi")
   const [catalogVisible, setCatalogVisible] = createSignal(40)
   const [catalogStatus, setCatalogStatus] = createSignal("")
   const [addingCatalog, setAddingCatalog] = createSignal("")
@@ -1113,7 +1113,7 @@ function page(ctx) {
     try {
       await call("set", {
         id: item.id,
-        provider: catalogProvider(),
+        provider: item.route || "cometapi",
         kind: item.kind,
         modelID: item.id,
         name: item.name || item.id,
@@ -1395,27 +1395,11 @@ function page(ctx) {
   })
   catalogPanel.appendChild(catalogFamilyBar)
 
-  const catalogProviderBar = element("div", "display:flex;flex-wrap:wrap;gap:6px;align-items:center")
-  createEffect(() => {
-    catalogProviderBar.textContent = ""
-    catalogProviderBar.appendChild(element("span", "font-size:12px;opacity:.55;margin-right:2px", "Добавлять в"))
-    const options = [
-      { value: "cometapi", label: "OpenAI-формат" },
-      { value: "cometapi-claude", label: "Anthropic-формат" },
-    ]
-    for (const option of options) {
-      catalogProviderBar.appendChild(
-        chip(option.label, catalogProvider() === option.value, () => setCatalogProvider(option.value)),
-      )
-    }
-  })
-  catalogPanel.appendChild(catalogProviderBar)
 
   const catalogList = element("div", "display:flex;flex-direction:column;max-height:440px;overflow:auto;padding-right:4px")
   createEffect(() => {
     const items = catalog()
     const matches = catalogMatches()
-    const provider = catalogProvider()
     const visible = catalogVisible()
     const loading = catalogLoading()
     const failure = catalogError()
@@ -1495,9 +1479,7 @@ function page(ctx) {
       copy.appendChild(meta)
       copy.appendChild(idLine)
       rowEl.appendChild(copy)
-      const added = models().some(
-        (model) => model.provider === provider && (model.id === item.id || model.modelID === item.id),
-      )
+      const added = models().some((model) => model.id === item.id || model.modelID === item.id)
       rowEl.appendChild(
         createComponent(ui.Button, {
           size: "small",

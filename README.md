@@ -211,9 +211,10 @@ in `/models` right away; Настройки → **CometAPI баланс** opens 
 
 **Catalog:** the same page has **Каталог CometAPI** — the public CometAPI model list
 fetched without opening the website. Search by ID, name or provider, filter by type and
-by family (Claude, ChatGPT, Gemini, DeepSeek, others), choose the target format (OpenAI
-or Anthropic) and press «Добавить». The catalog is cached for 10 minutes; «Обновить»
-fetches it again.
+by family (Claude, ChatGPT, Gemini, DeepSeek, others) and press «Добавить». The plugin
+picks the provider format itself: Claude models go to the Anthropic-format provider,
+everything else to the OpenAI-compatible one. The catalog is cached for 10 minutes;
+«Обновить» fetches it again.
 
 **TUI / chat:** just ask, or call the tools:
 

@@ -175,6 +175,7 @@ const catalogModelSchema = {
     name: { type: "string" },
     provider: { type: "string" },
     family: { type: "string" },
+    route: { type: "string" },
     kind: { type: "string" },
     context: { type: "number" },
     output: { type: "number" },
@@ -182,7 +183,7 @@ const catalogModelSchema = {
     features: { type: "array", items: { type: "string" } },
     pricing: { type: "string" },
   },
-  required: ["id", "name", "provider", "family", "kind", "context", "output", "description", "features", "pricing"],
+  required: ["id", "name", "provider", "family", "route", "kind", "context", "output", "description", "features", "pricing"],
   additionalProperties: false,
 } as const
 
