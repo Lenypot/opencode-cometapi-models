@@ -544,7 +544,11 @@ export default Plugin.define({
           // registered a moment ago.
           if (pluginProviders.has(provider.id)) {
             editor.update(provider.id, (draft: any) => {
-              const settings = { ...(draft.settings ?? {}), baseURL: provider.baseURL }
+              const settings = {
+                ...(draft.settings ?? {}),
+                baseURL: provider.baseURL,
+                provider: provider.id,
+              }
               if (apiKey) settings.apiKey = apiKey
               else delete settings.apiKey
               draft.settings = settings
@@ -560,7 +564,9 @@ export default Plugin.define({
             name: provider.name,
             activation: "enabled",
             package: provider.package,
-            settings: apiKey ? { baseURL: provider.baseURL, apiKey } : { baseURL: provider.baseURL },
+            settings: apiKey
+              ? { baseURL: provider.baseURL, provider: provider.id, apiKey }
+              : { baseURL: provider.baseURL, provider: provider.id },
           } as any,
           models: [],
         })

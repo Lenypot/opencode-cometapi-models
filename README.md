@@ -282,6 +282,27 @@ provider metadata, set both limits explicitly.
   others within a second.
 - The settings page exists in OpenCode Desktop. The web UI does not load plugin GUI parts.
 
+## Claude blocks
+
+CometAPI proxies Claude through Amazon Bedrock, and Bedrock runs its own anti-fraud filter
+over every client. It occasionally rejects a perfectly ordinary request — even a one-word
+question — with:
+
+```text
+This request was blocked as our automated systems flagged that it may violate
+Anthropic's Terms of Service restrictions on developing competing model products.
+```
+
+Nothing in the plugin or its settings causes it: the same text succeeds a few minutes later
+or through a plain `curl`, and `claude-sonnet-5-5`, `claude-opus-5-5` and
+`claude-haiku-4-5` behave the same way. In practice:
+
+- **Text** goes through — chat, summaries and `/compact` included.
+- **Some requests carrying screenshots** are dropped; repeat the question if an image has to
+  be read.
+- A session that already holds a blocked answer can keep blocking every later request, so
+  start a new chat. A retry from the CometAPI side is often not enough.
+
 ## Publish (maintainers)
 
 Releases are automatic. Every push to `main` runs
