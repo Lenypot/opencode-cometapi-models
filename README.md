@@ -131,7 +131,7 @@ macOS / Linux:  ~/.config/opencode/opencode.json
       "name": "CometAPI (Anthropic)",
       "env": ["COMETAPI_API_KEY"],
       "package": "@opencode/ai/providers/anthropic-compatible",
-      "settings": { "baseURL": "https://api.cometapi.com" },
+      "settings": { "baseURL": "https://api.cometapi.com/v1" },
     },
   },
 }
@@ -193,7 +193,7 @@ Pick one of these:
         "name": "CometAPI (Anthropic)",
         "env": ["COMETAPI_API_KEY"],
         "package": "@opencode/ai/providers/anthropic-compatible",
-        "settings": { "baseURL": "https://api.cometapi.com" },
+        "settings": { "baseURL": "https://api.cometapi.com/v1" },
       },
     },
   }

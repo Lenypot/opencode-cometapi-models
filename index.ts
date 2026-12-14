@@ -101,7 +101,9 @@ const DEFAULT_PROVIDERS: readonly ProviderSpec[] = [
     id: "cometapi-claude",
     name: "CometAPI (Anthropic)",
     package: "@opencode/ai/providers/anthropic-compatible",
-    baseURL: "https://api.cometapi.com",
+    // The Anthropic package appends "/messages", and CometAPI serves that under
+    // /v1; without it every request 404s with "Invalid URL (POST /messages)".
+    baseURL: "https://api.cometapi.com/v1",
   },
 ]
 

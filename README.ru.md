@@ -140,7 +140,7 @@ macOS / Linux:  ~/.config/opencode/opencode.json
       "name": "CometAPI (Anthropic)",
       "env": ["COMETAPI_API_KEY"],
       "package": "@opencode/ai/providers/anthropic-compatible",
-      "settings": { "baseURL": "https://api.cometapi.com" },
+      "settings": { "baseURL": "https://api.cometapi.com/v1" },
     },
   },
 }
@@ -201,7 +201,7 @@ opencode service set env COMETAPI_API_KEY sk-...
         "name": "CometAPI (Anthropic)",
         "env": ["COMETAPI_API_KEY"],
         "package": "@opencode/ai/providers/anthropic-compatible",
-        "settings": { "baseURL": "https://api.cometapi.com" },
+        "settings": { "baseURL": "https://api.cometapi.com/v1" },
       },
     },
   }
@@ -268,7 +268,7 @@ media_audio   { text, model?, voice?, format?, speed? }
         "apiKeyEnv": "COMETAPI_API_KEY",          // какую переменную читать
         "apiKey": "...",                           // или ключ прямо в опциях (хуже: попадает в конфиг)
         "baseURL": "https://api.cometapi.com/v1",  // OpenAI-совместимый эндпоинт
-        "anthropicBaseURL": "https://api.cometapi.com", // Anthropic-совместимый эндпоинт
+        "anthropicBaseURL": "https://api.cometapi.com/v1", // Anthropic-совместимый эндпоинт
         "update": { "target": "opencode-cometapi-models@latest" }
       },
     },
