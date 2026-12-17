@@ -38,13 +38,29 @@ const CATALOG_MODEL_SCHEMA = {
     family: { type: "string" },
     route: { type: "string" },
     kind: { type: "string" },
+    levels: { type: "array", items: { type: "string" } },
+    availableLevels: { type: "array", items: { type: "string" } },
     context: { type: "number" },
     output: { type: "number" },
     description: { type: "string" },
     features: { type: "array", items: { type: "string" } },
     pricing: { type: "string" },
   },
-  required: ["id", "name", "provider", "family", "route", "kind", "context", "output", "description", "features", "pricing"],
+  required: [
+    "id",
+    "name",
+    "provider",
+    "family",
+    "route",
+    "kind",
+    "levels",
+    "availableLevels",
+    "context",
+    "output",
+    "description",
+    "features",
+    "pricing",
+  ],
   additionalProperties: false,
 }
 
@@ -78,6 +94,8 @@ const RPC = {
                 kind: { type: "string" },
                 context: { type: "number" },
                 output: { type: "number" },
+                levels: { type: "array", items: { type: "string" } },
+                availableLevels: { type: "array", items: { type: "string" } },
               },
               required: ["provider", "id"],
               additionalProperties: false,
@@ -99,8 +117,10 @@ const RPC = {
           kind: { type: "string" },
           context: { type: "number" },
           output: { type: "number" },
+          levels: { type: "array", items: { type: "string" } },
           clearContext: { type: "boolean" },
           clearOutput: { type: "boolean" },
+          clearLevels: { type: "boolean" },
         },
         required: ["id"],
         additionalProperties: false,
@@ -296,6 +316,19 @@ const KIND_LABELS = {
   video: "видео",
   audio: "аудио",
 }
+
+/** Same wording the picker uses, so the settings page and the menu read alike. */
+const LEVEL_LABELS = {
+  none: "По умолчанию",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+}
+
+const levelLabel = (level) => LEVEL_LABELS[level] || level
 
 const TYPE_CHIPS = [
   { value: "all", label: "Все" },
@@ -960,9 +993,13 @@ function page(ctx) {
 
   const openEditModel = (item) => {
     const isText = (item.kind || "text") === "text"
+    const available = Array.isArray(item.availableLevels) ? item.availableLevels : []
     const [editName, setEditName] = createSignal(item.name || "")
     const [editContext, setEditContext] = createSignal(typeof item.context === "number" ? String(item.context) : "")
     const [editOutput, setEditOutput] = createSignal(typeof item.output === "number" ? String(item.output) : "")
+    const [editLevels, setEditLevels] = createSignal(
+      Array.isArray(item.levels) ? item.levels.filter((level) => available.includes(level)) : available,
+    )
     const [editBusy, setEditBusy] = createSignal(false)
     const [editError, setEditError] = createSignal("")
 
@@ -986,6 +1023,37 @@ function page(ctx) {
       }
       addField("Название", "необязательно", editName, setEditName)
       if (isText) {
+        if (available.length > 0) {
+          const levelField = element("div", "display:flex;flex-direction:column;gap:6px")
+          levelField.appendChild(element("div", "font-size:12px;opacity:.65", "Уровни усилий"))
+          const row = element("div", "display:flex;flex-wrap:wrap;gap:6px")
+          for (const level of available) {
+            row.appendChild(
+              createComponent(ui.Button, {
+                size: "small",
+                get variant() {
+                  return editLevels().includes(level) ? "contrast" : "ghost"
+                },
+                onClick: () => {
+                  const current = editLevels()
+                  setEditLevels(
+                    current.includes(level) ? current.filter((value) => value !== level) : [...current, level],
+                  )
+                },
+                children: levelLabel(level),
+              }),
+            )
+          }
+          levelField.appendChild(row)
+          levelField.appendChild(
+            element(
+              "div",
+              "font-size:11.5px;opacity:.5",
+              "Отметьте уровни, которые модель должна предлагать в списке выбора. Пусто — уровней не будет.",
+            ),
+          )
+          fields.appendChild(levelField)
+        }
         addField("Контекст, токенов", "например 200000", editContext, setEditContext)
         addField("Выход, токенов", "например 32000", editOutput, setEditOutput)
       } else {
@@ -1031,6 +1099,7 @@ function page(ctx) {
             name: editName().trim() || undefined,
             context: contextValue,
             output: outputValue,
+            levels: isText && available.length > 0 ? editLevels() : undefined,
             clearContext: isText && editContext().trim() === "",
             clearOutput: isText && editOutput().trim() === "",
           })
@@ -1151,6 +1220,8 @@ function page(ctx) {
       } else {
         bits.push("контекст " + tokens(item.context))
         bits.push("выход " + tokens(item.output))
+        const levels = Array.isArray(item.levels) ? item.levels : []
+        bits.push(levels.length ? "уровни " + levels.map(levelLabel).join("/") : "уровни выключены")
       }
       const actions = element("div", "display:flex;align-items:center;gap:8px")
       actions.appendChild(

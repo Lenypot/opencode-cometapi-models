@@ -28,6 +28,8 @@ type Entry = {
   kind?: Kind
   context?: number
   output?: number
+  /** Reasoning levels to expose as variants; empty means none. */
+  levels?: string[]
 }
 
 const KINDS: readonly Kind[] = ["text", "image", "video", "audio"]
@@ -55,6 +57,165 @@ function mediaPackage(kind: Kind): string | undefined {
 }
 
 /** Point a model at its media type, or back at chat. */
+
+/** Reasoning levels OpenCode never offers: the Anthropic route rejects them. */
+const ANTHROPIC_SKIP = ["none", "minimal"]
+
+/** Canonical order and the only ids a variant may use. */
+const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const
+
+/**
+ * Levels CometAPI accepts per model, taken from the same registry OpenCode uses
+ * for its own models (models.dev), preferring the model maker's own entry.
+ * Ids missing here fall back to family rules below.
+ */
+const REASONING_GROUPS: ReadonlyArray<readonly [readonly string[], readonly string[]]> = [
+  [
+    ["claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra", "minimax-m2.7", "minimax-m3.1-flash", "minimax-m4-highspeed"],
+    ["low", "medium", "high", "xhigh", "max"],
+  ],
+  [
+    ["claude-haiku-5-5", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "gpt-5.6", "gpt-5.6-cyber", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra"],
+    ["none", "low", "medium", "high", "xhigh", "max"],
+  ],
+  [
+    ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.4", "kimi-k3", "kimi-k3.1-pro"],
+    ["low", "high", "max"],
+  ],
+  [
+    ["gemini-3-flash", "gemini-3.1-flash-lite-preview", "gemini-3.5-flash", "gemini-3.6-flash", "gpt-5", "gpt-5-mini", "gpt-5-nano"],
+    ["minimal", "low", "medium", "high"],
+  ],
+  [
+    ["gpt-5.2", "gpt-5.3-codex", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.5", "grok-4.3"],
+    ["none", "low", "medium", "high", "xhigh"],
+  ],
+  [
+    ["gemini-3.1-pro-preview", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "minimax-m3"],
+    ["low", "medium", "high"],
+  ],
+  [
+    ["claude-haiku-4-5-20251001", "glm-5.2", "kimi-k2.7-code", "qwen3.6-plus", "qwen3.7-max", "qwen3.7-plus"],
+    ["none", "high", "max"],
+  ],
+  [
+    ["gemini-4-hydrogen", "gemini-4-neon", "grok-4.5", "grok-4.6", "grok-4.7"],
+    ["low", "medium", "high", "xhigh"],
+  ],
+  [
+    ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4-pro", "doubao-seed-evolving"],
+    ["none", "low", "high", "max"],
+  ],
+  [
+    ["claude-opus-4-5-20251101", "doubao-seed-2-1-pro-260628", "doubao-seed-2-1-turbo-260628", "gpt-5.1", "mimo-v2.6-pro-ultraspeed"],
+    ["none", "low", "medium", "high"],
+  ],
+  [
+    ["claude-opus-4-6", "claude-sonnet-4-6", "mimo-v2.5", "muse-wonder"],
+    ["none", "low", "medium", "high", "max"],
+  ],
+  [
+    ["gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"],
+    ["medium", "high", "xhigh"],
+  ],
+  [
+    ["hy4-flash", "mimo-v2.5-pro", "mimo-v2.6-pro"],
+    ["none", "high"],
+  ],
+  [
+    ["qwen3.8-flash", "qwen3.8-max", "qwen3.8-omni-flash"],
+    ["none", "low", "medium", "xhigh"],
+  ],
+  [
+    ["qwen4-35b-a3b", "qwen4-max"],
+    ["none", "low", "high", "xhigh"],
+  ],
+  [
+    ["auto", "mimo-v2.6-flash"],
+    ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+  ],
+  [
+    ["claude-sonnet-4-5"],
+    ["high", "max"],
+  ],
+  [
+    ["muse-ember"],
+    ["low", "high"],
+  ],
+  [
+    ["qwen3.8-flash-next"],
+    ["low", "medium", "xhigh"],
+  ],
+  [
+    ["hy4"],
+    ["none", "low", "high"],
+  ],
+  [
+    ["minimax-m2.5"],
+    ["none", "minimal", "low", "medium", "high"],
+  ],
+]
+
+const REASONING_LEVELS: Record<string, string[]> = (() => {
+  const map: Record<string, string[]> = {}
+  for (const [ids, levels] of REASONING_GROUPS) {
+    for (const id of ids) map[id] = [...levels]
+  }
+  return map
+})()
+
+/** Rules for models the registry does not list, keyed by the model id. */
+const FAMILY_LEVELS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [/^claude|fable|mythos/i, ["low", "medium", "high", "xhigh", "max"]],
+  [/^gpt|^o[0-9]/i, ["low", "medium", "high"]],
+  [/gemini|imagen|nano-banana/i, ["low", "medium", "high"]],
+  [/^deepseek/i, ["low", "high", "max"]],
+  [/glm/i, ["low", "high", "max"]],
+  [/^qwen/i, ["low", "medium", "high"]],
+  [/^kimi|moonshot/i, ["low", "high", "max"]],
+  [/^grok/i, ["low", "medium", "high"]],
+  [/seed|doubao/i, ["low", "medium", "high"]],
+  [/minimax/i, ["low", "medium", "high", "xhigh", "max"]],
+]
+
+/** Levels to offer for a model id, or nothing when the model cannot reason. */
+function defaultLevels(modelID: string): string[] {
+  const id = String(modelID ?? "").trim()
+  const known = REASONING_LEVELS[id]
+  if (known) return [...known]
+  for (const [pattern, levels] of FAMILY_LEVELS) {
+    if (pattern.test(id)) return [...levels]
+  }
+  return []
+}
+
+/** Only ids OpenCode knows, in canonical order, so a hand-edited file cannot break the picker. */
+function validLevels(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const set = new Set(value.map((item) => String(item).toLowerCase()))
+  return EFFORT_LEVELS.filter((level) => set.has(level))
+}
+
+/**
+ * One variant per level. The provider package decides the option name: the
+ * OpenAI-compatible route takes `reasoningEffort`, the Anthropic one `effort`
+ * plus adaptive thinking.
+ */
+function variantFor(providerID: string, level: string): any {
+  if (providerID === "cometapi-claude") {
+    return {
+      id: level,
+      settings: { effort: level, thinking: { type: "adaptive", display: "summarized" } },
+    }
+  }
+  return { id: level, settings: { reasoningEffort: level } }
+}
+
+function variantsFor(providerID: string, levels: string[]): any[] {
+  const skip = providerID === "cometapi-claude" ? ANTHROPIC_SKIP : []
+  return levels.filter((level) => !skip.includes(level)).map((level) => variantFor(providerID, level))
+}
+
 function applyKind(model: any, kind: Kind) {
   if (kind === "text") {
     model.type = "chat"
@@ -219,6 +380,8 @@ function clean(entry: Entry): Entry {
   if (isKind(entry.kind)) out.kind = entry.kind
   if (typeof entry.context === "number") out.context = entry.context
   if (typeof entry.output === "number") out.output = entry.output
+  const levels = validLevels(entry.levels)
+  if (levels !== undefined) out.levels = levels
   return out
 }
 
@@ -262,11 +425,17 @@ function merge(base: Entry[], extra: Entry[]) {
 }
 
 function dto(entry: Entry) {
-  const out: Record<string, string | number> = {
-    provider: entry.provider ?? DEFAULT_PROVIDER,
+  const kind = entry.kind ?? "text"
+  const provider = entry.provider ?? DEFAULT_PROVIDER
+  // Offer only what variantsFor would really create, so the page and the picker agree.
+  const available = kind === "text" ? variantsFor(provider, defaultLevels(entry.modelID ?? entry.id)).map((v) => v.id) : []
+  const out: Record<string, unknown> = {
+    provider,
     id: entry.id,
     modelID: entry.modelID ?? entry.id,
-    kind: entry.kind ?? "text",
+    kind,
+    levels: (entry.levels ?? available).filter((level) => available.includes(level)),
+    availableLevels: available,
   }
   if (entry.name) out.name = entry.name
   if (typeof entry.context === "number") out.context = entry.context
@@ -702,6 +871,15 @@ export default Plugin.define({
         const output = num(input?.output)
         if (output !== undefined) target.output = output
       }
+      if (input?.clearLevels) delete target.levels
+      else {
+        const levels = validLevels(input?.levels)
+        if (levels !== undefined) target.levels = levels
+        else if (target.kind !== "image" && target.kind !== "video" && target.kind !== "audio") {
+          // New or untouched entry: offer the levels CometAPI accepts for it.
+          target.levels = defaultLevels(target.modelID ?? id)
+        }
+      }
       await apply()
       return target
     }
@@ -856,6 +1034,9 @@ export default Plugin.define({
             const pkg = mediaPackage(kind)
             if (pkg) model.package = pkg
             else if (model.package) delete model.package
+            if (kind === "text") {
+              model.variants = variantsFor(providerID, entry.levels ?? defaultLevels(entry.modelID ?? entry.id))
+            }
             if (!model.limit) model.limit = {}
             if (context !== undefined) model.limit.context = context
             if (output !== undefined) model.limit.output = output
@@ -870,6 +1051,9 @@ export default Plugin.define({
             const pkg = mediaPackage(kind)
             if (pkg) draft.package = pkg
             else delete draft.package
+            if (kind === "text") {
+              draft.variants = variantsFor(providerID, entry.levels ?? defaultLevels(entry.modelID ?? entry.id))
+            }
             if (!draft.limit) draft.limit = {}
             if (context !== undefined) draft.limit.context = context
             if (output !== undefined) draft.limit.output = output
@@ -1066,6 +1250,7 @@ export default Plugin.define({
           family: catalogFamily(item),
           route: catalogRoute(item),
           kind: catalogKind(item),
+          levels: catalogKind(item) === "text" ? defaultLevels(String(item.id)) : [],
           context: item.context_length == null ? 0 : Math.floor(amount(item.context_length)),
           output: item.max_completion_tokens == null ? 0 : Math.floor(amount(item.max_completion_tokens)),
           description: String(item.description || ""),
@@ -1129,8 +1314,9 @@ export default Plugin.define({
       editor.add({
         name: "set",
         description:
-          "Add a model ID to a provider or update its context window and output token limit. " +
-          "Use it whenever the user asks to add a model, change context tokens, change max output tokens, or rename a model. " +
+          "Add a model ID to a provider or update its context window, output token limit and reasoning levels. " +
+          "Use it whenever the user asks to add a model, change context tokens, change max output tokens, rename a model, " +
+          "or set the thinking / reasoning effort levels offered in the model picker. " +
           "Provider defaults to cometapi; use cometapi-claude for the Anthropic-format provider. " +
           "kind is text for chat, image, video or audio for media generation. " +
           "Existing models from opencode.json can be updated the same way.",
@@ -1148,8 +1334,16 @@ export default Plugin.define({
             name: { type: "string", description: "Display name" },
             context: { type: "number", description: "Context window in tokens (text models)" },
             output: { type: "number", description: "Max output tokens (text models)" },
+            levels: {
+              type: "array",
+              items: { type: "string", enum: EFFORT_LEVELS as unknown as string[] },
+              description:
+                "Reasoning levels offered in the picker, from none, minimal, low, medium, high, xhigh, max. " +
+                "Pass an empty array to offer no levels. Omit to use the levels CometAPI lists for the model.",
+            },
             clearContext: { type: "boolean", description: "Remove the context override" },
             clearOutput: { type: "boolean", description: "Remove the output override" },
+            clearLevels: { type: "boolean", description: "Remove the level override and use the model default" },
           },
           required: ["id"],
           additionalProperties: false,
@@ -1160,7 +1354,7 @@ export default Plugin.define({
           const kind = target.kind ?? "text"
           const detail =
             kind === "text"
-              ? `context ${fmt(target.context)}, output ${fmt(target.output)}`
+              ? `context ${fmt(target.context)}, output ${fmt(target.output)}, levels ${(target.levels ?? []).join(", ") || "нет"}`
               : `kind ${kind}`
           return {
             content:

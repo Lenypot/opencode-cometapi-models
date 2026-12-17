@@ -213,9 +213,9 @@ opencode service set env COMETAPI_API_KEY sk-...
 
 **Desktop:** Настройки → **CometAPI модели**. Модели добавляются из **Каталога
 CometAPI** (ниже); добавленные видны в **Сохранённые модели** с типом и лимитами.
-Кнопка **Изменить** меняет контекст и лимит выхода (пустое поле — убрать
-переопределение), **Удалить** убирает запись. Текстовые ID сразу появляются в
-`/models`; Настройки → **CometAPI баланс** открывают дашборд.
+Кнопка **Изменить** меняет название, контекст, лимит выхода и набор уровней усилий
+(пустое поле — убрать переопределение), **Удалить** убирает запись. Текстовые ID сразу
+появляются в `/models`; Настройки → **CometAPI баланс** открывают дашборд.
 
 **Каталог:** на той же странице есть **Каталог CometAPI** — публичный список моделей
 CometAPI, который загружается без захода на сайт. Ищите по ID, названию или провайдеру,
@@ -227,7 +227,7 @@ CometAPI, который загружается без захода на сай�
 **TUI / чат:** просто попросите агента или вызывайте инструменты:
 
 ```text
-models_set    { id, provider?, kind?, modelID?, name?, context?, output? }
+models_set    { id, provider?, kind?, modelID?, name?, context?, output?, levels? }
 models_list   { }
 models_remove { id, provider? }
 media_audio   { text, model?, voice?, format?, speed? }
@@ -235,6 +235,30 @@ media_audio   { text, model?, voice?, format?, speed? }
 
 Пример: добавить `gemini-3-flash` с контекстом `1000000` и выходом `128000`, затем
 выбрать её в `/models`.
+
+## Уровни усилий
+
+У текстовых моделей в списке `/models` появляется подменю уровней, как у моделей самого
+OpenCode: **По умолчанию / Low / High / Max**, а у моделей с более дробной шкалой —
+`minimal`, `medium`, `xhigh`. Выбранный уровень уходит провайдеру как `reasoning_effort`
+(OpenAI-совместимый формат) или `output_config.effort` (Anthropic-формат).
+
+Набор уровней берётся из реестра models.dev — того же, откуда OpenCode берёт свои модели:
+сначала запись производителя модели, иначе самый частый вариант. Если модели там нет,
+работают правила по семейству:
+
+| Семейство | Уровни |
+| --- | --- |
+| Claude | low, medium, high, xhigh, max |
+| GPT | low, medium, high |
+| Gemini | low, medium, high |
+| DeepSeek | low, high, max |
+| GLM, Kimi | low, high, max |
+| Qwen, Grok, Seed | low, medium, high |
+
+В окне **Изменить** набор можно сузить: отметьте только нужные уровни или снимите все.
+Тогда в списке выбора останутся лишь они. Пустой выбор = модель без уровней. У
+Anthropic-формата уровни `none` и `minimal` не показываются: этот маршрут их отклоняет.
 
 ## Медиа-модели
 
@@ -290,6 +314,7 @@ media_audio   { text, model?, voice?, format?, speed? }
 [
   { "provider": "cometapi", "id": "deepseek-v4.1-flash", "context": 1000000, "output": 128000 },
   { "provider": "cometapi", "id": "gemini-3-flash", "context": 1000000, "output": 128000 },
+  { "provider": "cometapi", "id": "deepseek-v4.1-flash", "levels": ["low", "max"] },
   { "provider": "cometapi", "id": "gpt-image-1", "kind": "image" },
   { "provider": "cometapi", "id": "tts-1", "kind": "audio" }
 ]

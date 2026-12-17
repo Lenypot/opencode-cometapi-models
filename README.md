@@ -205,8 +205,9 @@ Pick one of these:
 
 **Desktop:** Настройки → **CometAPI модели**. Add models from **Каталог CometAPI**
 (see below); saved models are listed in **Сохранённые модели** with their kind and
-limits. The **Изменить** button changes the context window and output limit (leave a
-field empty to drop the override), **Удалить** removes the entry. Text model IDs appear
+limits. The **Изменить** button changes the name, context window, output limit and the
+reasoning levels offered (leave a field empty to drop the override), **Удалить** removes
+the entry. Text model IDs appear
 in `/models` right away; Настройки → **CometAPI баланс** opens the balance dashboard.
 
 **Catalog:** the same page has **Каталог CometAPI** — the public CometAPI model list
@@ -219,7 +220,7 @@ everything else to the OpenAI-compatible one. The catalog is cached for 10 minut
 **TUI / chat:** just ask, or call the tools:
 
 ```text
-models_set   { id, provider?, kind?, modelID?, name?, context?, output? }
+models_set   { id, provider?, kind?, modelID?, name?, context?, output?, levels? }
 models_list  { }
 models_remove{ id, provider? }
 media_audio  { text, model?, voice?, format?, speed? }
@@ -234,6 +235,29 @@ The saved list is a plain JSON file:
 ```
 
 Copy that file to another machine to carry your models over.
+
+## Reasoning levels
+
+Text models get a level submenu in `/models`, the same one OpenCode's own models have:
+**По умолчанию / Low / High / Max**, and `minimal`, `medium`, `xhigh` on models with a
+finer scale. The chosen level is sent as `reasoning_effort` on the OpenAI-compatible route
+and as `output_config.effort` on the Anthropic one.
+
+Levels come from the models.dev registry OpenCode itself uses: the model maker's entry
+first, otherwise the most common variant. Models missing there fall back to family rules:
+
+| Family | Levels |
+| --- | --- |
+| Claude | low, medium, high, xhigh, max |
+| GPT | low, medium, high |
+| Gemini | low, medium, high |
+| DeepSeek | low, high, max |
+| GLM, Kimi | low, high, max |
+| Qwen, Grok, Seed | low, medium, high |
+
+The **Изменить** dialog narrows the set: keep only the levels you want, or clear them all.
+An empty set means the model offers no levels. The Anthropic route hides `none` and
+`minimal` because it rejects them.
 
 ## Media models
 
@@ -262,6 +286,7 @@ Image and video generation depend on what the CometAPI provider supports for tha
 [
   { "provider": "cometapi", "id": "deepseek-v4.1-flash", "context": 1000000, "output": 128000 },
   { "provider": "cometapi", "id": "gemini-3-flash", "context": 1000000, "output": 128000 },
+  { "provider": "cometapi", "id": "deepseek-v4.1-flash", "levels": ["low", "max"] },
   { "provider": "cometapi", "id": "gpt-image-1", "kind": "image" },
   { "provider": "cometapi", "id": "tts-1", "kind": "audio" }
 ]
