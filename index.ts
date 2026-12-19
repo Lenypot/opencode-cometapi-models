@@ -1243,20 +1243,27 @@ export default Plugin.define({
           if (/embedding/i.test(String(item.id))) return false
           return true
         })
-        .map((item: any) => ({
-          id: String(item.id),
-          name: String(item.name || item.id),
-          provider: String(item.provider || item.provider_code || ""),
-          family: catalogFamily(item),
-          route: catalogRoute(item),
-          kind: catalogKind(item),
-          levels: catalogKind(item) === "text" ? defaultLevels(String(item.id)) : [],
-          context: item.context_length == null ? 0 : Math.floor(amount(item.context_length)),
-          output: item.max_completion_tokens == null ? 0 : Math.floor(amount(item.max_completion_tokens)),
-          description: String(item.description || ""),
-          features: Array.isArray(item.features) ? item.features.map((value: any) => String(value)) : [],
-          pricing: catalogPrice(item.pricing),
-        }))
+        .map((item: any) => {
+          const kind = catalogKind(item)
+          const route = catalogRoute(item)
+          const availableLevels =
+            kind === "text" ? variantsFor(route, defaultLevels(String(item.id))).map((variant: any) => variant.id) : []
+          return {
+            id: String(item.id),
+            name: String(item.name || item.id),
+            provider: String(item.provider || item.provider_code || ""),
+            family: catalogFamily(item),
+            route,
+            kind,
+            levels: availableLevels,
+            availableLevels,
+            context: item.context_length == null ? 0 : Math.floor(amount(item.context_length)),
+            output: item.max_completion_tokens == null ? 0 : Math.floor(amount(item.max_completion_tokens)),
+            description: String(item.description || ""),
+            features: Array.isArray(item.features) ? item.features.map((value: any) => String(value)) : [],
+            pricing: catalogPrice(item.pricing),
+          }
+        })
       catalogCache = { at: Date.now(), models }
       return { fetchedAt: new Date(catalogCache.at).toISOString(), models }
     }
