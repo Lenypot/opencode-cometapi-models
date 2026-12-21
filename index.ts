@@ -46,17 +46,32 @@ function mediaInput(kind: Kind): string[] {
 }
 
 /**
- * OpenCode serves media through per-kind provider packages: a model on
- * `openai-compatible` needs `openai-compatible/images` to be reachable from
- * `generate_image`. Video has no such package, so nothing can be attached.
+ * OpenCode serves media through per-kind provider packages. CometAPI speaks the
+ * OpenAI image and speech wire formats, and its Grok videos mirror xAI's
+ * `/videos/generations` protocol under `/grok/v1`, so those three can be
+ * attached. The other CometAPI video models (Wan, Seedance, ...) use their own
+ * multipart APIs, which no host package speaks, so they stay unregistered.
  */
-function mediaPackage(kind: Kind): string | undefined {
+const GROK_VIDEO_PACKAGE = "@opencode/ai/providers/xai/videos"
+const GROK_VIDEO_BASE_URL = "https://api.cometapi.com/grok/v1"
+const GROK_VIDEO_ID = /^grok-imagine-video/
+
+function mediaPackage(kind: Kind, id: string): string | undefined {
   if (kind === "image") return "@opencode/ai/providers/openai-compatible/images"
   if (kind === "audio") return "@opencode/ai/providers/openai-compatible/speech"
+  if (kind === "video" && GROK_VIDEO_ID.test(id)) return GROK_VIDEO_PACKAGE
   return undefined
 }
 
-/** Point a model at its media type, or back at chat. */
+/** The Grok video route lives under /grok/v1, so the model carries its own base URL. */
+function applyMediaSettings(model: any, kind: Kind, id: string) {
+  const grok = kind === "video" && GROK_VIDEO_ID.test(id)
+  const settings = { ...(model.settings ?? {}) }
+  if (grok) settings.baseURL = GROK_VIDEO_BASE_URL
+  else if (settings.baseURL === GROK_VIDEO_BASE_URL) delete settings.baseURL
+  if (Object.keys(settings).length > 0) model.settings = settings
+  else delete model.settings
+}
 
 /** Reasoning levels OpenCode never offers: the Anthropic route rejects them. */
 const ANTHROPIC_SKIP = ["none", "minimal"]
@@ -232,7 +247,8 @@ function applyKind(model: any, kind: Kind) {
     }
     return
   }
-  model.type = kind
+  // The host serves speech under type "speech" while the catalog calls the kind audio.
+  model.type = kind === "audio" ? "speech" : kind
   model.capabilities = {
     ...(model.capabilities ?? {}),
     tools: false,
@@ -1031,9 +1047,10 @@ export default Plugin.define({
             if (entry.name) model.name = entry.name
             if (entry.modelID) model.modelID = Model.ID.make(entry.modelID)
             applyKind(model, kind)
-            const pkg = mediaPackage(kind)
+            const pkg = mediaPackage(kind, entry.modelID ?? entry.id)
             if (pkg) model.package = pkg
             else if (model.package) delete model.package
+            applyMediaSettings(model, kind, entry.modelID ?? entry.id)
             if (kind === "text") {
               model.variants = variantsFor(providerID, entry.levels ?? defaultLevels(entry.modelID ?? entry.id))
             }
@@ -1048,9 +1065,10 @@ export default Plugin.define({
             draft.name = entry.name ?? entry.id
             draft.enabled = true
             applyKind(draft, kind)
-            const pkg = mediaPackage(kind)
+            const pkg = mediaPackage(kind, entry.modelID ?? entry.id)
             if (pkg) draft.package = pkg
             else delete draft.package
+            applyMediaSettings(draft, kind, entry.modelID ?? entry.id)
             if (kind === "text") {
               draft.variants = variantsFor(providerID, entry.levels ?? defaultLevels(entry.modelID ?? entry.id))
             }
@@ -1419,8 +1437,8 @@ export default Plugin.define({
         description:
           "Generate speech audio with a CometAPI audio model and save it as a file. " +
           "Use it when the user asks for narration, voice-over or text-to-speech. " +
-          "Image and video generation use OpenCode's generate_image and generate_video tools " +
-          "with models added under the image or video kind.",
+          "Image generation uses OpenCode's generate_image tool, Grok video models use generate_video, " +
+          "and other video models use media_video.",
         input: {
           type: "object",
           properties: {
@@ -1505,6 +1523,154 @@ export default Plugin.define({
               },
             ],
             metadata: { path, model, voice, format, bytes: bytes.length },
+          }
+        },
+      })
+
+      editor.add({
+        name: "media_video",
+        description:
+          "Create a video with a CometAPI video model (Wan, Seedance, Kling, ...) and save it as an MP4 file. " +
+          "Use it whenever the user asks to create a video, unless the model is a Grok one " +
+          "(grok-imagine-video...), which OpenCode generates with its own generate_video tool.",
+        input: {
+          type: "object",
+          properties: {
+            prompt: { type: "string", description: "What happens in the video" },
+            model: {
+              type: "string",
+              description: "Video model ID from the plugin list. Defaults to the first non-Grok video model",
+            },
+            seconds: { type: "integer", description: "Length in whole seconds (2-30, default 5)" },
+            size: {
+              type: "string",
+              description: "Output size as WxH, e.g. 1920x1080 (default), 1280x720, 1080x1920",
+            },
+            image: {
+              type: "string",
+              description: "Public HTTPS image URL to animate (image-to-video); omit for text-to-video",
+            },
+          },
+          required: ["prompt"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (input: any) => {
+          const prompt = String(input?.prompt ?? "").trim()
+          if (!prompt) throw new Error("prompt is required")
+          if (!apiKey) {
+            throw new Error(`Ключ CometAPI не найден. Задайте его в Настройки → CometAPI модели или в ${apiKeyEnv}.`)
+          }
+          const videoModels = entries.filter(
+            (entry) =>
+              (entry.kind ?? "text") === "video" && !GROK_VIDEO_ID.test(String(entry.modelID ?? entry.id)),
+          )
+          const model =
+            (typeof input?.model === "string" && input.model.trim()) ||
+            videoModels[0]?.modelID ||
+            videoModels[0]?.id ||
+            ""
+          if (!model) {
+            throw new Error("Нет видеомодели: добавьте её в Настройки → CometAPI модели или укажите model.")
+          }
+          const seconds = Math.min(30, Math.max(2, Math.round(amount(input?.seconds, 5))))
+          const size =
+            typeof input?.size === "string" && /^\d+x\d+$/.test(input.size.trim()) ? input.size.trim() : "1920x1080"
+          const image =
+            typeof input?.image === "string" && input.image.trim().startsWith("https://")
+              ? input.image.trim()
+              : undefined
+
+          const form = new FormData()
+          form.append("model", model)
+          form.append("prompt", prompt)
+          form.append("seconds", String(seconds))
+          form.append("size", size)
+          if (image) form.append("input_reference", image)
+
+          let created: any
+          try {
+            const response = await fetch(`${openaiBaseURL}/videos`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+              body: form,
+              signal: AbortSignal.timeout(180000),
+            })
+            if (!response.ok) {
+              const detail = await response.text().catch(() => "")
+              throw new Error(
+                `CometAPI вернул ${response.status}${detail ? ": " + detail.replace(/\s+/g, " ").slice(0, 240) : ""}`,
+              )
+            }
+            created = await response.json()
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith("CometAPI вернул")) throw error
+            const name = error instanceof Error ? error.name : ""
+            throw new Error(`Не удалось связаться с CometAPI${name === "TimeoutError" ? ": истекло время ожидания" : "."}`)
+          }
+          const id = String(created?.id ?? created?.task_id ?? "")
+          if (!id) throw new Error(`CometAPI не вернул id задачи: ${JSON.stringify(created).slice(0, 200)}`)
+
+          const deadline = Date.now() + 12 * 60 * 1000
+          let status = ""
+          let videoUrl = ""
+          let failure = ""
+          while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 5000))
+            let task: any
+            try {
+              const response = await fetch(`${openaiBaseURL}/videos/${encodeURIComponent(id)}`, {
+                headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+                signal: AbortSignal.timeout(60000),
+              })
+              if (!response.ok) throw new Error(String(response.status))
+              task = await response.json()
+            } catch {
+              // A transient read failure must not lose a running job; keep polling.
+              continue
+            }
+            status = String(task?.status ?? "").toLowerCase()
+            if (status === "completed") {
+              videoUrl = String(task?.video_url ?? "")
+              break
+            }
+            if (status === "failed" || status === "error") {
+              failure = JSON.stringify(task?.error ?? "").slice(0, 240)
+              break
+            }
+          }
+          if (!videoUrl) {
+            throw new Error(
+              status === "failed" || status === "error"
+                ? `CometAPI сообщил об ошибке задачи: ${failure}`
+                : `Видео не готово за 12 минут (последний статус: ${status || "неизвестен"}, задача ${id}).`,
+            )
+          }
+          let bytes: Buffer
+          try {
+            const response = await fetch(videoUrl, { signal: AbortSignal.timeout(300000) })
+            if (!response.ok) throw new Error(String(response.status))
+            bytes = Buffer.from(await response.arrayBuffer())
+          } catch (error) {
+            throw new Error(
+              `Видео готово, но не скачалось (${videoUrl}): ${error instanceof Error ? error.message : String(error)}`,
+            )
+          }
+          const dir = join(homedir(), ".cache", "opencode", "cometapi-media")
+          mkdirSync(dir, { recursive: true })
+          const path = join(dir, `video-${Date.now()}.mp4`)
+          writeFileSync(path, bytes)
+          return {
+            content: [
+              { type: "text" as const, text: `Видео сохранено: ${path}` },
+              {
+                type: "file" as const,
+                uri: pathToFileURL(path).href,
+                mime: "video/mp4",
+                name: basename(path),
+              },
+            ],
+            metadata: { path, model, seconds, size, task: id, bytes: bytes.length },
           }
         },
       })

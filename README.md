@@ -228,6 +228,7 @@ models_set   { id, provider?, kind?, modelID?, name?, context?, output?, levels?
 models_list  { }
 models_remove{ id, provider? }
 media_audio  { text, model?, voice?, format?, speed? }
+media_video  { prompt, model?, seconds?, size?, image? }
 ```
 
 Example: `/models` after adding `gemini-3-flash` with context `1000000` and output `128000`.
@@ -273,13 +274,16 @@ manual entry the type is taken from `kind`:
   package, which is what OpenCode needs to reach it. OpenCode offers its `generate_image`
   tool while a connected provider has an image model; ask the agent to draw or generate
   an image.
-- **Видео** — type `video`. OpenCode offers `generate_video` the same way, but only for
-  providers that ship a video API — the OpenAI-compatible package has none, so CometAPI
-  video models cannot be called from OpenCode yet.
+- **Видео** — type `video`. Grok video models (`grok-imagine-video`, `grok-imagine-video-1.5`)
+  are wired to OpenCode's built-in `generate_video` tool: the plugin points them at the
+  xAI-compatible `/grok/v1/videos` route. Every other CometAPI video model (Wan, Seedance,
+  Kling, ...) is served by the plugin's `media_video` tool, which creates the task with
+  `POST /v1/videos`, polls it and downloads the MP4 to `~/.cache/opencode/cometapi-media/`.
 - **Аудио** — type `audio`. The plugin exposes `media_audio`, a text-to-speech tool that
   calls CometAPI `POST /v1/audio/speech`. Add a TTS model such as `tts-1` or
   `gpt-4o-mini-tts`, then ask for narration or a voice-over. Audio files are saved under
-  `~/.cache/opencode/cometapi-media/`.
+  `~/.cache/opencode/cometapi-media/`. Such models also get the host type `speech`, so
+  OpenCode's own speech plumbing sees them too.
 
 Media models do not appear in the chat model picker — they are used by the media tools.
 Image and video generation depend on what the CometAPI provider supports for that model.
