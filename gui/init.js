@@ -125,7 +125,9 @@ module.exports = plugin.defineWindow((ctx) => {
   async function rpc(method, input) {
     const response = await Server.RpcAsync(RPC_ID, method, input || {})
     if (!response.ok) throw new Error(response.error || response.text || `HTTP ${response.status}`)
-    return response.json
+    // The HTTP body wraps the method's output as { output }, while the host may hand it over as is.
+    const body = response.json
+    return body && typeof body === "object" && "output" in body ? body.output : body
   }
 
   const retryable = (error) => /unavailable|not connected|offline|failed to fetch/i.test(errText(error))
@@ -327,7 +329,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   async function setSecret(field, value) {
     try {
-      state.credentials = await rpc("credentials", { [field]: value })
+      state.credentials = await rpc("setCredentials", { [field]: value })
       Toast.Success(field === "apiKey" ? "API-ключ сохранён" : "Токен доступа сохранён")
       await loadProvider()
     } catch (error) {
@@ -367,7 +369,7 @@ module.exports = plugin.defineWindow((ctx) => {
     })
     if (!ok) return
     try {
-      state.credentials = await rpc("credentials", isKey ? { clearApiKey: true } : { clearAccessToken: true })
+      state.credentials = await rpc("setCredentials", isKey ? { clearApiKey: true } : { clearAccessToken: true })
       Toast.Success(isKey ? "API-ключ удалён" : "Токен доступа удалён")
       await loadProvider()
     } catch (error) {
