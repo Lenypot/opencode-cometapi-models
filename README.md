@@ -14,6 +14,10 @@ Anthropic-format endpoint for Claude models.
 
 Русская версия: [README.ru.md](README.ru.md)
 
+The settings pages are a GUI plugin of the new format (`gui/plugin.toml`, contract
+1.22). After an install or update OpenCode Desktop asks once to allow it: enable it in
+**Настройки → Расширения → Плагины**.
+
 ## Install
 
 ### From a folder (no npm account needed)

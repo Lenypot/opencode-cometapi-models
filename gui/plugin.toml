@@ -1,0 +1,11 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "cometapi-models"
+name = "CometAPI модели"
+version = "1.6.8"
+contract = "1.22"
+entry = "init.js"
+description = "Каталог CometAPI: добавление моделей, уровни усилий, ключи и баланс."
+authors = ["Lenypot"]
+homepage = "https://github.com/Lenypot/opencode-cometapi-models"
+license = "MIT"
+capabilities = ["server-rpc"]

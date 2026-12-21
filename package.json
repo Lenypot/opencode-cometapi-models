@@ -1,6 +1,6 @@
 {
   "name": "opencode-cometapi-models",
-  "version": "1.6.7",
+  "version": "1.6.8",
   "description": "Add CometAPI model IDs and set their context/output token limits from a settings page in OpenCode Desktop.",
   "type": "module",
   "license": "MIT",
@@ -23,12 +23,12 @@
   "exports": {
     ".": "./index.ts",
     "./rpc": "./rpc.ts",
-    "./gui-experimental": "./gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "index.ts",
     "rpc.ts",
-    "gui-experimental.cjs",
+    "gui",
     "README.md",
     "README.ru.md",
     "LICENSE"
