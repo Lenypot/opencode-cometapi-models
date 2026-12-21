@@ -274,11 +274,10 @@ Anthropic-формата уровни `none` и `minimal` не показыва�
 - **Изображение** — тип `image` и пакет `openai-compatible/images` — именно его OpenCode
   использует, чтобы добраться до модели. Тогда появляется инструмент `generate_image`;
   попросите агента нарисовать или сгенерировать картинку.
-- **Видео** — тип `video`. Grok-видеомодели (`grok-imagine-video`, `grok-imagine-video-1.5`)
-  подключаются к встроенному инструменту `generate_video`: плагин направляет их на
-  xAI-совместимый маршрут `/grok/v1/videos`. Остальные видеомодели CometAPI (Wan, Seedance,
-  Kling, ...) работают через инструмент плагина `media_video` — он создаёт задачу в
-  `POST /v1/videos`, опрашивает её и скачивает MP4 в `~/.cache/opencode/cometapi-media/`.
+- **Видео** — тип `video`. Видео создаются инструментом плагина `media_video`: он создаёт
+  задачу в CometAPI (для Wan, Seedance, Kling и других — `POST /v1/videos`, для Grok —
+  xAI-совместимый `/grok/v1/videos/generations`), опрашивает её и скачивает MP4 в
+  `~/.cache/opencode/cometapi-media/`.
 - **Аудио** — тип `audio`. Плагин добавляет инструмент `media_audio` — озвучку текста
   через CometAPI `POST /v1/audio/speech`. Добавьте TTS-модель, например `tts-1` или
   `gpt-4o-mini-tts`, и попросите озвучить текст. Файлы сохраняются в

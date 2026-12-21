@@ -274,11 +274,10 @@ manual entry the type is taken from `kind`:
   package, which is what OpenCode needs to reach it. OpenCode offers its `generate_image`
   tool while a connected provider has an image model; ask the agent to draw or generate
   an image.
-- **Видео** — type `video`. Grok video models (`grok-imagine-video`, `grok-imagine-video-1.5`)
-  are wired to OpenCode's built-in `generate_video` tool: the plugin points them at the
-  xAI-compatible `/grok/v1/videos` route. Every other CometAPI video model (Wan, Seedance,
-  Kling, ...) is served by the plugin's `media_video` tool, which creates the task with
-  `POST /v1/videos`, polls it and downloads the MP4 to `~/.cache/opencode/cometapi-media/`.
+- **Видео** — type `video`. Videos are created by the plugin's `media_video` tool: it
+  creates the CometAPI task (Wan, Seedance, Kling and others use `POST /v1/videos`; Grok
+  uses the xAI-compatible `/grok/v1/videos/generations`), polls it and downloads the MP4
+  to `~/.cache/opencode/cometapi-media/`.
 - **Аудио** — type `audio`. The plugin exposes `media_audio`, a text-to-speech tool that
   calls CometAPI `POST /v1/audio/speech`. Add a TTS model such as `tts-1` or
   `gpt-4o-mini-tts`, then ask for narration or a voice-over. Audio files are saved under
