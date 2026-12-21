@@ -61,15 +61,24 @@ const percent = (value) =>
   typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) + "%" : "—"
 
 function dayLabel(value) {
-  const date = new Date(String(value) + "T00:00:00")
-  return Number.isNaN(date.getTime())
-    ? String(value)
-    : date.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })
+  // Date parsing and locale formatting are not dependable in the GUI host.
+  const text = String(value)
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text)
+  return match ? match[3] + "." + match[2] : text
 }
 
 function timeLabel(value) {
-  const date = new Date(String(value))
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+  const text = String(value)
+  const date = new Date(text)
+  if (!Number.isNaN(date.getTime())) {
+    try {
+      return date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+    } catch {
+      // fall through to the plain timestamp
+    }
+  }
+  const match = /T(\d{2}):(\d{2})/.exec(text)
+  return match ? match[1] + ":" + match[2] + " UTC" : ""
 }
 
 const toNumber = (text) => {
@@ -117,6 +126,7 @@ module.exports = plugin.defineWindow((ctx) => {
     balanceError: "",
     balanceDays: 30,
     balanceBusy: false,
+    chartHover: null,
   }
 
   /** The open edit dialog's editors and picked levels, if any. */
@@ -195,6 +205,7 @@ module.exports = plugin.defineWindow((ctx) => {
     state.balanceDays = Number(days) || 30
     state.balanceBusy = true
     state.balanceError = ""
+    state.chartHover = null
     fire()
     try {
       state.balance = await withRetry(() => rpc("balance", { days: state.balanceDays }))
@@ -722,29 +733,28 @@ module.exports = plugin.defineWindow((ctx) => {
   const catalogRow = (view, item) => {
     const added = (state.models || []).some((model) => model.id === item.id || model.modelID === item.id)
     const busy = state.adding === item.id
-    const bits = [item.id]
-    if (item.kind === "text") {
+    const kind = item.kind || "text"
+    const bits = []
+    if (kind !== "text") bits.push(KIND_LABELS[kind] || kind)
+    bits.push(item.id)
+    if (kind === "text") {
       if (item.context > 0) bits.push("контекст " + tokens(item.context))
       if (item.output > 0) bits.push("выход " + tokens(item.output))
       const levels = Array.isArray(item.availableLevels) ? item.availableLevels : []
       if (levels.length) bits.push("уровни " + levels.map(levelLabel).join("/"))
     }
     if (item.pricing) bits.push(item.pricing)
-    const controls = [ui.badge({ key: "kind-" + item.id, text: KIND_LABELS[item.kind] || item.kind, variant: "neutral" })]
-    controls.push(
-      added
-        ? ui.badge({ key: "added-" + item.id, text: "Добавлено", variant: "success", icon: "check" })
-        : ui.button({
-            key: "add-" + item.id,
-            text: busy ? "Добавляю…" : "Добавить",
-            icon: "plus",
-            size: "small",
-            variant: "neutral",
-            disabled: Boolean(state.adding),
-            onPress: view.Handler(() => void addModel(item)),
-          }),
-    )
-    return ui.settingsRow({ id: "catalog-" + item.id, title: item.name || item.id, description: bits.join(" · ") }, controls)
+    const control = added
+      ? ui.badge({ key: "added-" + item.id, text: "В списке", variant: "success", icon: "check" })
+      : ui.button({
+          key: "add-" + item.id,
+          text: busy ? "Добавляю…" : "Добавить",
+          size: "small",
+          variant: "neutral",
+          disabled: Boolean(state.adding),
+          onPress: view.Handler(() => void addModel(item)),
+        })
+    return ui.settingsRow({ id: "catalog-" + item.id, title: item.name || item.id, description: bits.join(" · ") }, [control])
   }
 
   // The balance page ---------------------------------------------------------
@@ -844,16 +854,35 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
       )
       if (Array.isArray(info.daily) && info.daily.length > 0) {
+        const daily = info.daily
+        // Show about seven date labels so they never run into each other.
+        const step = Math.max(1, Math.ceil(daily.length / 7))
+        const hovered = state.chartHover != null ? daily[state.chartHover] : null
         parts.push(
           ui.col({ gap: 8, w: "full" }, [
-            ui.text("Расход по дням", { size: 13, weight: "semibold" }),
+            ui.row({ gap: 8, align: "center", w: "full" }, [
+              ui.text("Расход по дням", { size: 13, weight: "semibold", grow: 1 }),
+              ui.text(
+                hovered
+                  ? dayLabel(hovered.date) + " — " + money(hovered.used) + " · запросов " + count(hovered.requests)
+                  : "",
+                { size: 11, color: "text-weak" },
+              ),
+            ]),
             ui.chart({
               key: "daily-chart",
               kind: "bar",
-              labels: info.daily.map((day) => dayLabel(day.date)),
-              series: [{ name: "Расход", values: info.daily.map((day) => day.used) }],
+              labels: daily.map((day, index) => (index % step === 0 ? dayLabel(day.date) : "")),
+              series: [{ name: "Расход", values: daily.map((day) => day.used) }],
               height: 160,
               w: "full",
+              hoveredIndex: state.chartHover == null ? undefined : state.chartHover,
+              onHover: view.Handler((event) => {
+                const index = event && typeof event.index === "number" ? event.index : null
+                if (state.chartHover === index) return
+                state.chartHover = index
+                fire()
+              }),
             }),
           ]),
         )
