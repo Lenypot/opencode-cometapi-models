@@ -107,6 +107,10 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire()
   }
 
+  // Editor.Version() changes on focus too: a memo that serves a field must carry it, or a press
+  // rebuilds the same unfocused node and the field never takes the keyboard.
+  const fieldVersion = (...editors) => editors.map((editor) => editor.Version()).join("|")
+
   const state = {
     models: null,
     modelsError: "",
@@ -461,7 +465,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // The models page ----------------------------------------------------------
 
   const modelsPage = (view) =>
-    view.Memo(`cometapi-models:${revision}`, revision, () => {
+    view.Memo(`cometapi-models:${revision}`, `${revision}|${fieldVersion(search)}`, () => {
       const parts = []
       parts.push(
         ui.row({ gap: 10, align: "center", w: "full" }, [
@@ -956,7 +960,7 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (view) => {
       const current = edit
       if (!current) return null
-      return view.Memo(`cometapi-edit:${revision}`, revision, () => {
+      return view.Memo(`cometapi-edit:${revision}`, `${revision}|${fieldVersion(current.name, current.context, current.output)}`, () => {
         const rows = []
         rows.push(
           ui.col({ gap: 2 }, [
@@ -1211,7 +1215,7 @@ module.exports = plugin.defineWindow((ctx) => {
         studio.loading = false
       })
     }
-    return view.Memo("cometapi-studio", revision, () => {
+    return view.Memo("cometapi-studio", `${revision}|${fieldVersion(studio.prompt, studio.seconds)}`, () => {
       const kind = studio.kind
       const models = studioModels(kind)
       const current = studioModelID(kind)
