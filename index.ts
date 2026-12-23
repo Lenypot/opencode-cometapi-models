@@ -481,6 +481,31 @@ const QUERY_URL = "https://query.cometapi.com/user/quota"
 const API_BASE = "https://api.cometapi.com"
 const CATALOG_URL = `${API_BASE}/api/models`
 const CATALOG_TTL = 10 * 60 * 1000
+/**
+ * The catalog is the same for everyone, so the last good copy lives on disk
+ * too: a CometAPI outage at app start must not leave the page empty.
+ */
+const CATALOG_CACHE_FILE = join(configDir(), "cometapi-catalog.json")
+
+function readCatalogCache(): { at: number; models: any[] } | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(CATALOG_CACHE_FILE, "utf8"))
+    if (typeof parsed?.at === "number" && Array.isArray(parsed?.models) && parsed.models.length > 0) {
+      return { at: parsed.at, models: parsed.models }
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+function writeCatalogCache(value: { at: number; models: any[] }) {
+  try {
+    const tmp = CATALOG_CACHE_FILE + "." + process.pid + ".tmp"
+    writeFileSync(tmp, JSON.stringify(value))
+    renameSync(tmp, CATALOG_CACHE_FILE)
+  } catch {}
+}
 /** CometAPI reports key grants in quota units; 1 USD = 500 000 units. */
 const QUOTA_PER_USD = 500000
 const BALANCE_TIMEOUT = 15000
@@ -1255,7 +1280,25 @@ export default Plugin.define({
       if (!input?.refresh && catalogCache && Date.now() - catalogCache.at < CATALOG_TTL) {
         return { fetchedAt: new Date(catalogCache.at).toISOString(), models: catalogCache.models }
       }
-      const response = await fetchJSON(CATALOG_URL, {}, "Каталог")
+      let response: any
+      let failure: unknown
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          response = await fetchJSON(CATALOG_URL, {}, "Каталог")
+          break
+        } catch (error) {
+          failure = error
+          await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)))
+        }
+      }
+      if (!response) {
+        const cached = catalogCache ?? readCatalogCache()
+        if (cached && cached.models.length > 0) {
+          catalogCache = cached
+          return { fetchedAt: new Date(cached.at).toISOString(), models: cached.models }
+        }
+        throw failure instanceof Error ? failure : new Error("Каталог: нет связи с CometAPI")
+      }
       const data: any[] = Array.isArray(response?.data) ? response.data : []
       const models = data
         .filter((item: any) => {
@@ -1286,6 +1329,7 @@ export default Plugin.define({
           }
         })
       catalogCache = { at: Date.now(), models }
+      writeCatalogCache(catalogCache)
       return { fetchedAt: new Date(catalogCache.at).toISOString(), models }
     }
 

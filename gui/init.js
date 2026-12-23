@@ -140,7 +140,9 @@ module.exports = plugin.defineWindow((ctx) => {
     return body && typeof body === "object" && "output" in body ? body.output : body
   }
 
-  const retryable = (error) => /unavailable|not connected|offline|failed to fetch/i.test(errText(error))
+  // A dead RPC or an unreachable CometAPI right after startup is worth retrying.
+  const retryable = (error) =>
+    /unavailable|not connected|offline|failed to fetch|rpc call failed|нет связи/i.test(errText(error))
 
   /** The server may still be starting when the window opens. */
   async function withRetry(run, attempts = 8) {
