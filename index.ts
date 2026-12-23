@@ -1535,16 +1535,13 @@ export default Plugin.define({
         const job = studioJobs.get(String(input?.job ?? ""))
         if (!job) return { state: "error", error: "Задача не найдена: запустите создание заново." }
         await pollStudioVideo(job)
-        return {
-          state: job.state,
-          kind: "video",
-          model: job.model,
-          job: String(input?.job ?? ""),
-          path: job.path,
-          error: job.error,
-          progress: job.progress,
-          bytes: job.bytes,
-        }
+        // Only defined fields: the RPC contract validates the output strictly.
+        const result: Record<string, unknown> = { state: job.state, kind: "video", model: job.model, job: String(input?.job ?? "") }
+        if (job.path) result.path = job.path
+        if (job.error) result.error = job.error
+        if (typeof job.progress === "number") result.progress = job.progress
+        if (job.bytes) result.bytes = job.bytes
+        return result as any
       },
       mediaRead: async (input: any) => {
         const path = String(input?.path ?? "")
