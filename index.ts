@@ -1,5 +1,5 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "node:fs"
+import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync, chmodSync, statSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -1334,6 +1334,166 @@ export default Plugin.define({
     }
 
     // RPC used by the settings page in OpenCode Desktop.
+    // ---- Media studio (the session side panel) -----------------------------
+    /** CometAPI jobs the side panel started, keyed by the id the panel holds. */
+    const studioJobs = new Map<string, any>()
+
+    function mediaCacheDir(): string {
+      const dir = join(homedir(), ".cache", "opencode", "cometapi-media")
+      mkdirSync(dir, { recursive: true })
+      return dir
+    }
+
+    function saveGenerated(bytes: Uint8Array, ext: string, prefix: string): string {
+      const path = join(mediaCacheDir(), prefix + "-" + Date.now() + "." + ext)
+      writeFileSync(path, bytes)
+      return path
+    }
+
+    /** One CometAPI call with a readable failure instead of a raw fetch error. */
+    async function cometCall(url: string, init: RequestInit, label: string): Promise<Response> {
+      if (!apiKey) {
+        throw new Error("Ключ CometAPI не найден. Задайте его в Настройки → CometAPI модели или в " + apiKeyEnv + ".")
+      }
+      let response: Response
+      try {
+        response = await fetch(url, {
+          ...init,
+          headers: { authorization: `Bearer ${apiKey}`, accept: "application/json", ...(init.headers ?? {}) },
+          signal: AbortSignal.timeout(180000),
+        })
+      } catch (error) {
+        const name = error instanceof Error ? error.name : ""
+        throw new Error("Не удалось связаться с CometAPI" + (name === "TimeoutError" ? ": истекло время ожидания" : "."))
+      }
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "")
+        throw new Error(label + ": HTTP " + response.status + (detail ? " — " + detail.replace(/\s+/g, " ").slice(0, 200) : ""))
+      }
+      return response
+    }
+
+    /** The model to send: the panel's pick, else the first saved model of that kind. */
+    function studioModel(kind: Kind, wanted: unknown): string {
+      const media = entries.filter((entry) => (entry.kind ?? "text") === kind)
+      const model =
+        (typeof wanted === "string" && wanted.trim()) ||
+        media[0]?.modelID ||
+        media[0]?.id ||
+        (kind === "audio" ? "tts-1" : "")
+      if (!model) {
+        throw new Error("Нет модели типа " + kind + ": добавьте её в Настройки → CometAPI модели.")
+      }
+      return model
+    }
+
+    async function startStudioImage(model: string, prompt: string, size: string) {
+      const body: Record<string, unknown> = { model, prompt }
+      if (/^\d+x\d+$/.test(size)) body.size = size
+      const response = await cometCall(
+        openaiBaseURL + "/images/generations",
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+        "Изображение",
+      )
+      const payload: any = await response.json().catch(() => null)
+      const item = Array.isArray(payload?.data) ? payload.data[0] : null
+      let bytes: Uint8Array
+      if (typeof item?.b64_json === "string" && item.b64_json) {
+        bytes = Buffer.from(item.b64_json, "base64")
+      } else if (typeof item?.url === "string" && item.url) {
+        const download = await cometCall(item.url, { method: "GET" }, "Изображение")
+        bytes = new Uint8Array(await download.arrayBuffer())
+      } else {
+        throw new Error("CometAPI вернул изображение в неизвестном формате.")
+      }
+      return { path: saveGenerated(bytes, "png", "image"), bytes: bytes.length }
+    }
+
+    async function startStudioSpeech(model: string, text: string, voice: string) {
+      const response = await cometCall(
+        openaiBaseURL + "/audio/speech",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "audio/*" },
+          body: JSON.stringify({ model, input: text, voice, response_format: "mp3" }),
+        },
+        "Аудио",
+      )
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      return { path: saveGenerated(bytes, "mp3", "audio"), bytes: bytes.length }
+    }
+
+    async function startStudioVideo(model: string, prompt: string, seconds: number, size: string) {
+      const grok = GROK_VIDEO_ID.test(model)
+      const response = grok
+        ? await cometCall(
+            GROK_VIDEO_BASE_URL + "/videos/generations",
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                model,
+                prompt,
+                duration: seconds,
+                resolution: shortSide(size) >= 1080 ? "1080p" : shortSide(size) >= 720 ? "720p" : "480p",
+              }),
+            },
+            "Видео",
+          )
+        : await cometCall(openaiBaseURL + "/videos", { method: "POST", body: videoForm(model, prompt, seconds, size) }, "Видео")
+      const created: any = await response.json().catch(() => null)
+      const task = String(created?.id ?? created?.task_id ?? created?.request_id ?? "")
+      if (!task) throw new Error("CometAPI не вернул id задачи: " + JSON.stringify(created).slice(0, 200))
+      return { grok, task }
+    }
+
+    /** Advances one video job the panel is waiting for. */
+    async function pollStudioVideo(job: any) {
+      if (job.state !== "running") return
+      if (Date.now() - job.createdAt > 12 * 60 * 1000) {
+        job.state = "error"
+        job.error = "Видео не готово за 12 минут — задача осталась на стороне CometAPI."
+        return
+      }
+      let task: any
+      try {
+        const response = await cometCall(
+          (job.grok ? GROK_VIDEO_BASE_URL : openaiBaseURL) + "/videos/" + encodeURIComponent(job.task),
+          { method: "GET" },
+          "Видео",
+        )
+        task = await response.json()
+      } catch {
+        // A transient read failure must not lose a running job; keep polling.
+        return
+      }
+      const status = String(task?.status ?? "").toLowerCase()
+      if (typeof task?.progress === "number") job.progress = task.progress
+      if (status === "completed" || status === "done") {
+        const url = String(task?.video_url || task?.video?.url || "")
+        if (!url) {
+          job.state = "error"
+          job.error = "CometAPI завершил задачу без ссылки на видео."
+          return
+        }
+        try {
+          const download = await cometCall(url, { method: "GET" }, "Видео")
+          const bytes = new Uint8Array(await download.arrayBuffer())
+          job.path = saveGenerated(bytes, "mp4", "video")
+          job.bytes = bytes.length
+          job.state = "done"
+        } catch (error) {
+          job.state = "error"
+          job.error = "Видео готово, но не скачалось: " + (error instanceof Error ? error.message : String(error))
+        }
+        return
+      }
+      if (status === "failed" || status === "error") {
+        job.state = "error"
+        job.error = "CometAPI сообщил об ошибке задачи: " + JSON.stringify(task?.error ?? "").slice(0, 240)
+      }
+    }
+
     await ctx.rpc.register(Models, {
       list: async () => ({ models: entries.map(dto) as any }),
       set: async (input) => {
@@ -1349,6 +1509,54 @@ export default Plugin.define({
       credentials: async () => credentialsDTO(),
       setCredentials: async (input) => updateCredentials(input),
       catalog: async (input) => loadCatalog(input),
+      mediaStart: async (input: any) => {
+        const kind: Kind = input?.kind === "video" || input?.kind === "audio" ? input.kind : "image"
+        const prompt = String(input?.prompt ?? "").trim()
+        if (!prompt) throw new Error("Пустой запрос: напишите, что создать.")
+        const model = studioModel(kind, input?.model)
+        if (kind === "image") {
+          const out = await startStudioImage(model, prompt, typeof input?.size === "string" ? input.size : "")
+          return { state: "done", kind, model, path: out.path, bytes: out.bytes }
+        }
+        if (kind === "audio") {
+          const voice = typeof input?.voice === "string" && input.voice.trim() ? input.voice.trim() : "alloy"
+          const out = await startStudioSpeech(model, prompt, voice)
+          return { state: "done", kind, model, path: out.path, bytes: out.bytes }
+        }
+        const seconds = Math.min(30, Math.max(2, Math.round(amount(input?.seconds, 5))))
+        const size =
+          typeof input?.size === "string" && /^\d+x\d+$/.test(input.size.trim()) ? input.size.trim() : "1280x720"
+        const started = await startStudioVideo(model, prompt, seconds, size)
+        const job = "job_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8)
+        studioJobs.set(job, { model, grok: started.grok, task: started.task, createdAt: Date.now(), state: "running" })
+        return { state: "running", kind, model, job }
+      },
+      mediaPoll: async (input: any) => {
+        const job = studioJobs.get(String(input?.job ?? ""))
+        if (!job) return { state: "error", error: "Задача не найдена: запустите создание заново." }
+        await pollStudioVideo(job)
+        return {
+          state: job.state,
+          kind: "video",
+          model: job.model,
+          job: String(input?.job ?? ""),
+          path: job.path,
+          error: job.error,
+          progress: job.progress,
+          bytes: job.bytes,
+        }
+      },
+      mediaRead: async (input: any) => {
+        const path = String(input?.path ?? "")
+        const dir = mediaCacheDir()
+        if (!path.startsWith(dir + "/") && !path.startsWith(dir + "\\")) {
+          throw new Error("Файл вне каталога медиа.")
+        }
+        if (statSync(path).size > 8 * 1024 * 1024) throw new Error("Файл слишком большой для предпросмотра.")
+        const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase()
+        const mime = ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "application/octet-stream"
+        return { dataUrl: "data:" + mime + ";base64," + readFileSync(path).toString("base64") }
+      },
       provider: async () => {
         let registered = false
         try {

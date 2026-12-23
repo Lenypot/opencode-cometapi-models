@@ -1044,6 +1044,397 @@ module.exports = plugin.defineWindow((ctx) => {
     },
   })
 
+  // Media studio panel -------------------------------------------------------
+
+  /** What the side panel creates: an image, a video or a speech clip. */
+  const studio = {
+    kind: "image",
+    prompt: ctx.CreateEditor(""),
+    seconds: ctx.CreateEditor("5"),
+    imageSize: "1024x1024",
+    videoSize: "1280x720",
+    voice: "alloy",
+    model: "",
+    busy: false,
+    job: null,
+    progress: null,
+    result: null,
+    preview: null,
+    error: "",
+    loading: false,
+  }
+
+  const STUDIO_KINDS = [
+    { id: "image", label: "Изображение", icon: "photo" },
+    { id: "video", label: "Видео", icon: "outline-video" },
+    { id: "audio", label: "Аудио", icon: "waveform" },
+  ]
+
+  const STUDIO_IMAGE_SIZES = [
+    { value: "1024x1024", label: "Квадратное · 1024×1024" },
+    { value: "1536x1024", label: "Широкое · 1536×1024" },
+    { value: "1024x1536", label: "Вертикальное · 1024×1536" },
+  ]
+
+  const STUDIO_VIDEO_SIZES = [
+    { value: "1280x720", label: "720p · 16:9" },
+    { value: "1920x1080", label: "1080p · 16:9" },
+    { value: "720x1280", label: "720p · 9:16" },
+    { value: "1080x1920", label: "1080p · 9:16" },
+    { value: "960x960", label: "720p · 1:1" },
+  ]
+
+  const STUDIO_VOICES = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"].map((voice) => ({
+    value: voice,
+    label: voice,
+  }))
+
+  const STUDIO_PLACEHOLDERS = {
+    image: "Что нарисовать: «рыжий кот на подоконнике, утренний свет»",
+    video: "Что происходит в кадре: «бумажный кораблик плывёт по луже, идёт дождь»",
+    audio: "Что озвучить: текст для синтеза речи",
+  }
+
+  function studioModels(kind) {
+    const list = Array.isArray(state.models) ? state.models : []
+    return list.filter((item) => (item.kind || "text") === kind)
+  }
+
+  /** The model to send: the panel's pick while it exists, else the first saved one. */
+  function studioModelID(kind) {
+    const list = studioModels(kind)
+    if (list.some((item) => (item.modelID || item.id) === studio.model)) return studio.model
+    const first = list[0]
+    return first ? first.modelID || first.id : ""
+  }
+
+  function studioNotify(message, path) {
+    try {
+      path ? Toast.Success(message, path) : Toast.Error(message)
+    } catch {}
+  }
+
+  async function studioCreate() {
+    if (studio.busy) return
+    const prompt = studio.prompt.Text().trim()
+    if (!prompt) {
+      studio.error = "Напишите, что создать."
+      fire()
+      return
+    }
+    const kind = studio.kind
+    const model = studioModelID(kind)
+    if (!model) {
+      studio.error =
+        kind === "image"
+          ? "Сначала добавьте модель изображений на странице «CometAPI модели»."
+          : kind === "video"
+            ? "Сначала добавьте видеомодель на странице «CometAPI модели»."
+            : "Сначала добавьте TTS-модель на странице «CometAPI модели»."
+      fire()
+      return
+    }
+    studio.busy = true
+    studio.error = ""
+    studio.result = null
+    studio.preview = null
+    studio.progress = null
+    studio.job = null
+    fire()
+    try {
+      const input = { kind, prompt, model }
+      if (kind === "image") input.size = studio.imageSize
+      if (kind === "video") {
+        input.size = studio.videoSize
+        input.seconds = toNumber(studio.seconds.Text()) || 5
+      }
+      if (kind === "audio") input.voice = studio.voice
+      const out = await rpc("mediaStart", input)
+      if (out && out.state === "running" && out.job) {
+        studio.job = out.job
+        await studioWait(out.job)
+      } else if (out && out.state === "done" && out.path) {
+        await studioFinish(out)
+      } else {
+        throw new Error((out && out.error) || "CometAPI не вернул результат.")
+      }
+    } catch (error) {
+      studio.error = errText(error)
+    }
+    studio.busy = false
+    studio.job = null
+    fire()
+  }
+
+  /** Polls a video job until it lands; images and speech complete in one call. */
+  async function studioWait(job) {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 3500))
+      const out = await rpc("mediaPoll", { job })
+      if (out && out.state === "running") {
+        studio.progress = typeof out.progress === "number" ? out.progress : null
+        fire()
+        continue
+      }
+      if (out && out.state === "done" && out.path) {
+        await studioFinish(out)
+        return
+      }
+      throw new Error((out && out.error) || "Не удалось создать видео.")
+    }
+  }
+
+  /** Keeps the finished file and reads images back for the inline preview. */
+  async function studioFinish(out) {
+    studio.result = {
+      kind: out.kind || studio.kind,
+      model: out.model || studioModelID(studio.kind),
+      path: out.path,
+      bytes: out.bytes || 0,
+    }
+    studio.preview = null
+    if (studio.result.kind === "image") {
+      try {
+        const read = await rpc("mediaRead", { path: out.path })
+        studio.preview = read.dataUrl || null
+      } catch {
+        studio.preview = null
+      }
+    }
+    studioNotify("Готово", out.path)
+  }
+
+  function studioPanel(view) {
+    if (!state.models && !studio.loading) {
+      studio.loading = true
+      void loadModels().finally(() => {
+        studio.loading = false
+      })
+    }
+    return view.Memo("cometapi-studio", revision, () => {
+      const kind = studio.kind
+      const models = studioModels(kind)
+      const current = studioModelID(kind)
+      const parts = []
+
+      parts.push(
+        ui.row({ key: "studio-head", w: "full", h: 48, align: "center", pl: 16, pr: 16, gap: 8 }, [
+          ui.icon("photo", { size: 16, color: "text-weak" }),
+          ui.col({ gap: 1, grow: 1, minW: 0 }, [
+            ui.text("CometAPI медиа", { size: 13, weight: "semibold", truncate: true }),
+            ui.text("создать из CometAPI", { size: 11, color: "text-weaker", truncate: true }),
+          ]),
+        ]),
+      )
+
+      const form = []
+      form.push(
+        ui.segmented({
+          key: "studio-kind",
+          items: STUDIO_KINDS,
+          value: kind,
+          showLabels: true,
+          onChange: view.Handler((event) => {
+            const next = event && event.value
+            studio.kind = next === "video" || next === "audio" ? next : "image"
+            studio.model = ""
+            studio.error = ""
+            fire()
+          }),
+        }),
+      )
+
+      form.push(
+        ui.select({
+          key: "studio-model",
+          label: "Модель",
+          value: current,
+          options: models.map((item) => ({ value: item.modelID || item.id, label: item.name || item.id })),
+          disabled: studio.busy || models.length === 0,
+          onChange: view.Handler((event) => {
+            if (event && typeof event === "object" && typeof event.value === "string") {
+              studio.model = event.value
+              fire()
+            }
+          }),
+        }),
+      )
+      if (models.length === 0) {
+        form.push(
+          ui.text("Нет сохранённых моделей этого типа — добавьте их на странице «CometAPI модели».", {
+            size: 11,
+            color: "text-weaker",
+            wrap: true,
+          }),
+        )
+      }
+
+      form.push(
+        ui.field({
+          key: "studio-prompt",
+          editor: studio.prompt,
+          placeholder: STUDIO_PLACEHOLDERS[kind],
+          multiline: kind !== "audio",
+          disabled: studio.busy,
+        }),
+      )
+
+      if (kind === "image") {
+        form.push(
+          ui.select({
+            key: "studio-image-size",
+            label: "Размер",
+            value: studio.imageSize,
+            options: STUDIO_IMAGE_SIZES,
+            disabled: studio.busy,
+            onChange: view.Handler((event) => {
+              if (event && typeof event.value === "string") {
+                studio.imageSize = event.value
+                fire()
+              }
+            }),
+          }),
+        )
+      }
+      if (kind === "video") {
+        form.push(
+          ui.row({ key: "studio-video-opts", w: "full", gap: 10, align: "end" }, [
+            ui.col({ gap: 4, grow: 1, minW: 0 }, [
+              ui.select({
+                key: "studio-video-size",
+                label: "Формат",
+                value: studio.videoSize,
+                options: STUDIO_VIDEO_SIZES,
+                disabled: studio.busy,
+                onChange: view.Handler((event) => {
+                  if (event && typeof event.value === "string") {
+                    studio.videoSize = event.value
+                    fire()
+                  }
+                }),
+              }),
+            ]),
+            ui.col({ gap: 4, w: 76 }, [
+              ui.text("Секунды", { size: 12, color: "text-weak" }),
+              ui.field({ key: "studio-seconds", editor: studio.seconds, placeholder: "5", disabled: studio.busy }),
+            ]),
+          ]),
+          ui.text("Видео делается от минуты; панель дождётся и покажет путь к MP4.", {
+            size: 11,
+            color: "text-weaker",
+            wrap: true,
+          }),
+        )
+      }
+      if (kind === "audio") {
+        form.push(
+          ui.select({
+            key: "studio-voice",
+            label: "Голос",
+            value: studio.voice,
+            options: STUDIO_VOICES,
+            disabled: studio.busy,
+            onChange: view.Handler((event) => {
+              if (event && typeof event.value === "string") {
+                studio.voice = event.value
+                fire()
+              }
+            }),
+          }),
+        )
+      }
+
+      form.push(
+        ui.row({ key: "studio-actions", w: "full", gap: 8, align: "center" }, [
+          ui.button({
+            key: "studio-go",
+            text: studio.busy
+              ? kind === "video"
+                ? "Создаю видео…"
+                : kind === "audio"
+                  ? "Озвучиваю…"
+                  : "Рисую…"
+              : kind === "video"
+                ? "Создать видео"
+                : kind === "audio"
+                  ? "Озвучить"
+                  : "Нарисовать",
+            variant: "primary",
+            disabled: studio.busy || models.length === 0,
+            onPress: view.Handler(() => void studioCreate()),
+          }),
+          ui.spacer(),
+          studio.busy && studio.job
+            ? ui.badge({
+                key: "studio-progress",
+                text: studio.progress != null ? studio.progress + " %" : "в очереди",
+                variant: "neutral",
+              })
+            : ui.text("", { size: 1 }),
+        ]),
+      )
+
+      parts.push(ui.col({ key: "studio-form", w: "full", grow: 1, gap: 12, px: 16, py: 4, minH: 0 }, form))
+
+      if (studio.error) {
+        parts.push(
+          ui.col({ key: "studio-error-box", w: "full", px: 16 }, [
+            ui.settingsList({ title: "Не получилось" }, [
+              ui.settingsRow({ id: "studio-error", title: "Ошибка создания", description: studio.error }, [
+                ui.button({
+                  key: "studio-retry",
+                  text: "Повторить",
+                  size: "small",
+                  variant: "neutral",
+                  disabled: studio.busy,
+                  onPress: view.Handler(() => void studioCreate()),
+                }),
+              ]),
+            ]),
+          ]),
+        )
+      }
+
+      if (studio.result) {
+        const result = studio.result
+        const cards = []
+        cards.push(
+          ui.row({ key: "studio-result-head", w: "full", gap: 8, align: "center" }, [
+            ui.badge({ key: "studio-done", text: "Готово", variant: "success", icon: "check" }),
+            ui.text(result.model || "", { size: 11, color: "text-weaker", truncate: true, shrink: true, grow: 1 }),
+          ]),
+        )
+        if (result.kind === "image" && studio.preview) {
+          cards.push(
+            ui.image({ key: "studio-image", src: studio.preview, w: "full", h: 220, fit: "contain", radius: 8 }),
+          )
+        }
+        cards.push(ui.text(result.path, { size: 11, color: "text-weak", mono: true, wrap: true }))
+        cards.push(
+          ui.text(result.bytes > 0 ? Math.round(result.bytes / 1024) + " КБ" : "", {
+            size: 11,
+            color: "text-weaker",
+          }),
+        )
+        parts.push(ui.col({ key: "studio-result", w: "full", px: 16, pb: 16, gap: 8 }, cards))
+      } else if (studio.busy) {
+        parts.push(
+          ui.col({ key: "studio-wait", w: "full", px: 16, pb: 16, gap: 6 }, [
+            ui.text(
+              kind === "video" ? "CometAPI рендерит видео — можно свернуть панель." : "CometAPI готовит файл…",
+              { size: 12, color: "text-weak", wrap: true },
+            ),
+            studio.progress != null
+              ? ui.text("Готово на " + studio.progress + " %", { size: 11, color: "text-weaker" })
+              : ui.text("", { size: 1 }),
+          ]),
+        )
+      }
+
+      return ui.col({ key: "studio-root", w: "full", h: "full", fill: "bg-base" }, parts)
+    })
+  }
+
   // Pages and commands -------------------------------------------------------
 
   ctx.AddSettingsPage({
@@ -1118,6 +1509,42 @@ module.exports = plugin.defineWindow((ctx) => {
     keywords: "cometapi баланс расход деньги",
     run: () => Layout.OpenSettings("cometapi-balance"),
   })
+
+  // The Media studio panel: a tab in the session's side region, listed in its +
+  // menu and reachable from the palette or /media-studio.
+  if (typeof ctx.AddPanel === "function") {
+    ctx.AddPanel({
+      id: "studio",
+      title: "CometAPI медиа",
+      description: "Создать изображение, видео или озвучку",
+      icon: "photo",
+      width: 420,
+      mobile: { title: "CometAPI медиа", order: 36, kind: "menu", icon: "photo" },
+      render: (view) => studioPanel(view),
+    })
+
+    if (typeof ctx.AddMenuItem === "function") {
+      ctx.AddMenuItem({
+        menu: "session.panel",
+        id: "studio",
+        title: "CometAPI медиа",
+        icon: "photo",
+        order: 36,
+        when: (sid) => Boolean(sid),
+        run: () => Layout.OpenPanel("studio"),
+      })
+    }
+
+    ctx.AddCommand({
+      id: "studio",
+      title: "CometAPI: создать медиа",
+      description: "Изображение, видео или озвучка из чата",
+      keywords: "cometapi медиа изображение видео аудио озвучка создать",
+      slash: { name: "media-studio" },
+      requiresSession: true,
+      run: () => Layout.OpenPanel("studio"),
+    })
+  }
 
   // First loads, and another round when the server reconnects.
   Server.Connected.Connect((live) => {

@@ -215,6 +215,57 @@ const catalogOutputSchema = {
   additionalProperties: false,
 } as const
 
+const mediaStartInputSchema = {
+  type: "object",
+  properties: {
+    kind: { type: "string" },
+    prompt: { type: "string" },
+    model: { type: "string" },
+    seconds: { type: "number" },
+    size: { type: "string" },
+    voice: { type: "string" },
+  },
+  required: ["kind", "prompt"],
+  additionalProperties: false,
+} as const
+
+const mediaPollInputSchema = {
+  type: "object",
+  properties: { job: { type: "string" } },
+  required: ["job"],
+  additionalProperties: false,
+} as const
+
+const mediaJobOutputSchema = {
+  type: "object",
+  properties: {
+    state: { type: "string" },
+    kind: { type: "string" },
+    model: { type: "string" },
+    job: { type: "string" },
+    path: { type: "string" },
+    error: { type: "string" },
+    progress: { type: "number" },
+    bytes: { type: "number" },
+  },
+  required: ["state"],
+  additionalProperties: false,
+} as const
+
+const mediaReadInputSchema = {
+  type: "object",
+  properties: { path: { type: "string" } },
+  required: ["path"],
+  additionalProperties: false,
+} as const
+
+const mediaReadOutputSchema = {
+  type: "object",
+  properties: { dataUrl: { type: "string" } },
+  required: ["dataUrl"],
+  additionalProperties: false,
+} as const
+
 const setInputSchema = {
   type: "object",
   properties: {
@@ -313,6 +364,18 @@ export const Models = Rpc.define({
     catalog: {
       input: catalogInputSchema,
       output: catalogOutputSchema,
+    },
+    mediaStart: {
+      input: mediaStartInputSchema,
+      output: mediaJobOutputSchema,
+    },
+    mediaPoll: {
+      input: mediaPollInputSchema,
+      output: mediaJobOutputSchema,
+    },
+    mediaRead: {
+      input: mediaReadInputSchema,
+      output: mediaReadOutputSchema,
     },
   },
   events: {},
