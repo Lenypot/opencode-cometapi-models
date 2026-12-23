@@ -1280,6 +1280,7 @@ module.exports = plugin.defineWindow((ctx) => {
           placeholder: STUDIO_PLACEHOLDERS[kind],
           multiline: kind !== "audio",
           disabled: studio.busy,
+          w: "full",
         }),
       )
 
@@ -1320,7 +1321,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ]),
             ui.col({ gap: 4, w: 76 }, [
               ui.text("Секунды", { size: 12, color: "text-weak" }),
-              ui.field({ key: "studio-seconds", editor: studio.seconds, placeholder: "5", disabled: studio.busy }),
+              ui.field({ key: "studio-seconds", editor: studio.seconds, placeholder: "5", disabled: studio.busy, w: "full", shrink: true, minW: 0 }),
             ]),
           ]),
           ui.text("Видео делается от минуты; панель дождётся и покажет путь к MP4.", {
