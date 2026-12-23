@@ -1510,8 +1510,9 @@ module.exports = plugin.defineWindow((ctx) => {
     run: () => Layout.OpenSettings("cometapi-balance"),
   })
 
-  // The Media studio panel: a tab in the session's side region, listed in its +
-  // menu and reachable from the palette or /media-studio.
+  // The Media studio panel: a tab in the session's side region. The host lists a
+  // panel in the session's + menu by itself (title + description), so no
+  // separate AddMenuItem — that would show the same entry twice.
   if (typeof ctx.AddPanel === "function") {
     ctx.AddPanel({
       id: "studio",
@@ -1522,18 +1523,6 @@ module.exports = plugin.defineWindow((ctx) => {
       mobile: { title: "CometAPI медиа", order: 36, kind: "menu", icon: "photo" },
       render: (view) => studioPanel(view),
     })
-
-    if (typeof ctx.AddMenuItem === "function") {
-      ctx.AddMenuItem({
-        menu: "session.panel",
-        id: "studio",
-        title: "CometAPI медиа",
-        icon: "photo",
-        order: 36,
-        when: (sid) => Boolean(sid),
-        run: () => Layout.OpenPanel("studio"),
-      })
-    }
 
     ctx.AddCommand({
       id: "studio",
