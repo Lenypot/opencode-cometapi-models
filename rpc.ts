@@ -252,17 +252,17 @@ const mediaJobOutputSchema = {
   additionalProperties: false,
 } as const
 
-const mediaReadInputSchema = {
+const mediaPreviewInputSchema = {
   type: "object",
   properties: { path: { type: "string" } },
   required: ["path"],
   additionalProperties: false,
 } as const
 
-const mediaReadOutputSchema = {
+const mediaPreviewOutputSchema = {
   type: "object",
-  properties: { dataUrl: { type: "string" } },
-  required: ["dataUrl"],
+  properties: { src: { type: "string" }, poster: { type: "string" } },
+  required: ["src"],
   additionalProperties: false,
 } as const
 
@@ -373,9 +373,9 @@ export const Models = Rpc.define({
       input: mediaPollInputSchema,
       output: mediaJobOutputSchema,
     },
-    mediaRead: {
-      input: mediaReadInputSchema,
-      output: mediaReadOutputSchema,
+    mediaPreview: {
+      input: mediaPreviewInputSchema,
+      output: mediaPreviewOutputSchema,
     },
   },
   events: {},

@@ -1,5 +1,5 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync, chmodSync, statSync } from "node:fs"
+import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync, chmodSync, statSync, copyFileSync, readdirSync, unlinkSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -1350,6 +1350,44 @@ export default Plugin.define({
       return path
     }
 
+    /**
+     * A still frame of the video, for the panel's player poster: it shows while the video loads
+     * and stays if this app's GStreamer lacks a decoder for the codec (CometAPI delivers H.264).
+     * Best effort — without ffmpeg on PATH it returns null and the player simply has no poster.
+     */
+    async function videoPoster(file: string, out: string): Promise<boolean> {
+      try {
+        const { spawn } = await import("node:child_process")
+        return await new Promise<boolean>((resolve) => {
+          const args = [
+            "-y", "-v", "error", "-ss", "1", "-i", file,
+            "-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", out,
+          ]
+          let done = false
+          const finish = (ok: boolean) => {
+            if (done) return
+            done = true
+            resolve(ok)
+          }
+          const child = spawn("ffmpeg", args, { stdio: "ignore" })
+          const timer = setTimeout(() => {
+            child.kill("SIGKILL")
+            finish(false)
+          }, 20000)
+          child.once("error", () => {
+            clearTimeout(timer)
+            finish(false)
+          })
+          child.once("exit", (code) => {
+            clearTimeout(timer)
+            finish(code === 0)
+          })
+        })
+      } catch {
+        return false
+      }
+    }
+
     /** One CometAPI call with a readable failure instead of a raw fetch error. */
     async function cometCall(url: string, init: RequestInit, label: string): Promise<Response> {
       if (!apiKey) {
@@ -1543,16 +1581,34 @@ export default Plugin.define({
         if (job.bytes) result.bytes = job.bytes
         return result as any
       },
-      mediaRead: async (input: any) => {
+      mediaPreview: async (input: any) => {
         const path = String(input?.path ?? "")
         const dir = mediaCacheDir()
         if (!path.startsWith(dir + "/") && !path.startsWith(dir + "\\")) {
           throw new Error("Файл вне каталога медиа.")
         }
-        if (statSync(path).size > 8 * 1024 * 1024) throw new Error("Файл слишком большой для предпросмотра.")
-        const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase()
-        const mime = ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "application/octet-stream"
-        return { dataUrl: "data:" + mime + ";base64," + readFileSync(path).toString("base64") }
+        // The desktop window only loads media from the plugin's own folder (plugin-relative src),
+        // and that folder is the manifest's directory (gui/), not the package root.
+        const previewDir = join(dirname(fileURLToPath(import.meta.url)), "gui", "preview")
+        mkdirSync(previewDir, { recursive: true })
+        const name = basename(path)
+        const target = join(previewDir, name)
+        copyFileSync(path, target)
+        const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase()
+        let poster = ""
+        if (ext === "mp4" || ext === "webm" || ext === "mov" || ext === "m4v") {
+          const still = name.slice(0, name.lastIndexOf(".")) + ".jpg"
+          if (await videoPoster(path, join(previewDir, still))) poster = "preview/" + still
+        }
+        const files = readdirSync(previewDir)
+          .map((file) => ({ file, at: statSync(join(previewDir, file)).mtimeMs }))
+          .sort((left, right) => right.at - left.at)
+        for (const old of files.slice(6)) {
+          try {
+            unlinkSync(join(previewDir, old.file))
+          } catch {}
+        }
+        return poster ? { src: "preview/" + name, poster } : { src: "preview/" + name }
       },
       provider: async () => {
         let registered = false

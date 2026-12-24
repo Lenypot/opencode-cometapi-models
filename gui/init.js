@@ -95,6 +95,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const Dialog = ctx.GetService("Dialog")
   const Toast = ctx.GetService("Toast")
   const Layout = ctx.GetService("Layout")
+  const Audio = ctx.GetService("Audio")
+  const Images = ctx.GetService("Images")
 
   const changed = ctx.CreateSignal()
   const search = ctx.CreateEditor("")
@@ -1064,6 +1066,10 @@ module.exports = plugin.defineWindow((ctx) => {
     progress: null,
     result: null,
     preview: null,
+    poster: null,
+    imageId: null,
+    posterId: null,
+    playing: false,
     error: "",
     loading: false,
   }
@@ -1142,6 +1148,10 @@ module.exports = plugin.defineWindow((ctx) => {
     studio.error = ""
     studio.result = null
     studio.preview = null
+    studio.poster = null
+    studio.imageId = null
+    studio.posterId = null
+    studio.playing = false
     studio.progress = null
     studio.job = null
     fire()
@@ -1188,7 +1198,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  /** Keeps the finished file and reads images back for the inline preview. */
+  /** Keeps the finished file and copies it beside the plugin, where the panel can play it. */
   async function studioFinish(out) {
     studio.result = {
       kind: out.kind || studio.kind,
@@ -1197,15 +1207,51 @@ module.exports = plugin.defineWindow((ctx) => {
       bytes: out.bytes || 0,
     }
     studio.preview = null
-    if (studio.result.kind === "image") {
-      try {
-        const read = await rpc("mediaRead", { path: out.path })
-        studio.preview = read.dataUrl || null
-      } catch {
-        studio.preview = null
-      }
+    studio.poster = null
+    studio.imageId = null
+    studio.posterId = null
+    studio.playing = false
+    try {
+      const made = await rpc("mediaPreview", { path: out.path })
+      studio.preview = made.src || null
+      studio.poster = made.poster || null
+      // Start the loads now and keep their ids: the panel's memo version reads their state,
+      // so the picture appears when it lands instead of waiting for some other redraw.
+      if (studio.preview && studio.result.kind === "image") studio.imageId = Images.Load(studio.preview)
+      if (studio.poster && studio.result.kind === "video") studio.posterId = Images.Load(studio.poster)
+    } catch {
+      studio.preview = null
     }
     studioNotify("Готово", out.path)
+  }
+
+  /** What the finished file's preview draws with: image loads and the video player's failure. */
+  function studioPreviewVersion() {
+    const parts = []
+    if (studio.imageId) parts.push("i:" + Images.State(studio.imageId).status)
+    if (studio.posterId) parts.push("p:" + Images.State(studio.posterId).status)
+    if (studio.preview && studio.result && studio.result.kind === "video") {
+      parts.push("v:" + Images.VideoFailed(studio.preview))
+    }
+    return parts.join(",")
+  }
+
+  /** Plays the finished audio clip; a second press stops it. */
+  async function studioAudioToggle() {
+    if (!studio.preview) return
+    if (studio.playing) {
+      Audio.Stop()
+      studio.playing = false
+      fire()
+      return
+    }
+    studio.playing = true
+    fire()
+    try {
+      await Audio.PlayFileAsync(studio.preview)
+    } catch {}
+    studio.playing = false
+    fire()
   }
 
   function studioPanel(view) {
@@ -1215,7 +1261,7 @@ module.exports = plugin.defineWindow((ctx) => {
         studio.loading = false
       })
     }
-    return view.Memo("cometapi-studio", `${revision}|${fieldVersion(studio.prompt, studio.seconds)}`, () => {
+    return view.Memo("cometapi-studio", `${revision}|${fieldVersion(studio.prompt, studio.seconds)}|${studioPreviewVersion()}`, () => {
       const kind = studio.kind
       const models = studioModels(kind)
       const current = studioModelID(kind)
@@ -1379,7 +1425,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
       )
 
-      parts.push(ui.col({ key: "studio-form", w: "full", grow: 1, gap: 12, px: 16, py: 4, minH: 0 }, form))
+      parts.push(ui.col({ key: "studio-form", w: "full", gap: 12, px: 16, py: 4, minH: 0 }, form))
 
       if (studio.error) {
         parts.push(
@@ -1409,9 +1455,57 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.text(result.model || "", { size: 11, color: "text-weaker", truncate: true, shrink: true, grow: 1 }),
           ]),
         )
-        if (result.kind === "image" && studio.preview) {
+        // The preview fills the space the form leaves: a picture, a player, or a play button.
+        const box = { w: "full", grow: 1, minH: 160, fit: "contain", radius: 8 }
+        if (studio.preview && result.kind === "image") {
+          const failed = studio.imageId && Images.State(studio.imageId).status === "failed"
+          if (failed) {
+            cards.push(ui.text("Не удалось открыть картинку для предпросмотра.", { size: 11, color: "text-weak", wrap: true }))
+          } else {
+            cards.push(ui.image({ ...box, key: "studio-image", src: studio.preview, label: "Результат", preview: true }))
+          }
+        }
+        if (studio.preview && result.kind === "video") {
+          // No H.264 decoder on this machine: the player refuses the file and the box stays empty.
+          // Show the poster still instead and say why, so the result never looks lost.
+          if (Images.VideoFailed(studio.preview)) {
+            if (studio.poster) {
+              cards.push(ui.image({ ...box, key: "studio-video-still", src: studio.poster, label: "Кадр из видео", preview: true }))
+            }
+            cards.push(
+              ui.text("Плеер не открыл это видео: в системе нет нужного кодека. Файл сохранён — его можно открыть внешним проигрывателем.", {
+                size: 11,
+                color: "text-weak",
+                wrap: true,
+              }),
+            )
+          } else {
+            cards.push(
+              ui.video({
+                ...box,
+                key: "studio-video",
+                src: studio.preview,
+                ...(studio.poster ? { poster: studio.poster } : {}),
+                controls: true,
+                playing: false,
+                muted: false,
+                loop: false,
+              }),
+            )
+          }
+        }
+        if (result.kind === "audio") {
           cards.push(
-            ui.image({ key: "studio-image", src: studio.preview, w: "full", h: 220, fit: "contain", radius: 8 }),
+            ui.row({ key: "studio-audio", w: "full", gap: 10, align: "center" }, [
+              ui.button({
+                key: "studio-audio-play",
+                text: studio.playing ? "Стоп" : "Прослушать",
+                variant: "neutral",
+                disabled: !studio.preview,
+                onPress: view.Handler(() => void studioAudioToggle()),
+              }),
+              ui.text("аудио готово", { size: 11, color: "text-weaker" }),
+            ]),
           )
         }
         cards.push(ui.text(result.path, { size: 11, color: "text-weak", mono: true, wrap: true }))
@@ -1421,7 +1515,7 @@ module.exports = plugin.defineWindow((ctx) => {
             color: "text-weaker",
           }),
         )
-        parts.push(ui.col({ key: "studio-result", w: "full", px: 16, pb: 16, gap: 8 }, cards))
+        parts.push(ui.col({ key: "studio-result", w: "full", grow: 1, minH: 0, px: 16, pt: 4, pb: 16, gap: 8 }, cards))
       } else if (studio.busy) {
         parts.push(
           ui.col({ key: "studio-wait", w: "full", px: 16, pb: 16, gap: 6 }, [
