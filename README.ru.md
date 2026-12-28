@@ -277,11 +277,13 @@ Anthropic-формата уровни `none` и `minimal` не показыва�
 - **Видео** — тип `video`. Видео создаются инструментом плагина `media_video`: он создаёт
   задачу в CometAPI (для Wan, Seedance, Kling и других — `POST /v1/videos`, для Grok —
   xAI-совместимый `/grok/v1/videos/generations`), опрашивает её и скачивает MP4 в
-  `~/.cache/opencode/cometapi-media/`.
+  `~/Downloads/cometapi-media/video/` (`%USERPROFILE%\Downloads\cometapi-media\video`
+  в Windows).
 - **Аудио** — тип `audio`. Плагин добавляет инструмент `media_audio` — озвучку текста
   через CometAPI `POST /v1/audio/speech`. Добавьте TTS-модель, например `tts-1` или
   `gpt-4o-mini-tts`, и попросите озвучить текст. Файлы сохраняются в
-  `~/.cache/opencode/cometapi-media/`. В самом OpenCode такие модели получают тип
+  `~/Downloads/cometapi-media/audio/` (`%USERPROFILE%\Downloads\cometapi-media\audio`
+  в Windows). В самом OpenCode такие модели получают тип
   `speech`, так что и встроенные средства озвучки их видят.
 
 Медиа-модели не появляются в списке чат-моделей — их используют инструменты генерации.
@@ -297,10 +299,9 @@ Media и Obsidian) есть строка **CometAPI медиа**, а также 
 - переключатель **Изображение / Видео / Аудио**;
 - список сохранённых медиа-моделей этого типа (добавляются на странице «CometAPI модели»);
 - поле запроса (или текста для озвучки), размер/формат и голос;
-- кнопка создания — картинки сохраняются в `~/Downloads/cometapi-images/`
-  (`%USERPROFILE%\Downloads\cometapi-images` в Windows), аудио и видео — в
-  `~/.cache/opencode/cometapi-media/`; картинка сразу показывается в панели, видео
-  опрашивается до готовности (до 12 минут).
+- кнопка создания — результат сохраняется в `~/Downloads/cometapi-media/` по папкам
+  `audio/`, `images/` и `video/` (`%USERPROFILE%\Downloads\cometapi-media\` в Windows);
+  картинка сразу показывается в панели, видео опрашивается до готовности (до 12 минут).
 
 Панель работает через RPC-методы `mediaStart`, `mediaPoll` и `mediaRead` контракта
 `cometapi.model-manager`.

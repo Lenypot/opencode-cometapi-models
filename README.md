@@ -277,11 +277,13 @@ manual entry the type is taken from `kind`:
 - **Видео** — type `video`. Videos are created by the plugin's `media_video` tool: it
   creates the CometAPI task (Wan, Seedance, Kling and others use `POST /v1/videos`; Grok
   uses the xAI-compatible `/grok/v1/videos/generations`), polls it and downloads the MP4
-  to `~/.cache/opencode/cometapi-media/`.
+  to `~/Downloads/cometapi-media/video/` (`%USERPROFILE%\Downloads\cometapi-media\video`
+  on Windows).
 - **Аудио** — type `audio`. The plugin exposes `media_audio`, a text-to-speech tool that
   calls CometAPI `POST /v1/audio/speech`. Add a TTS model such as `tts-1` or
   `gpt-4o-mini-tts`, then ask for narration or a voice-over. Audio files are saved under
-  `~/.cache/opencode/cometapi-media/`. Such models also get the host type `speech`, so
+  `~/Downloads/cometapi-media/audio/` (`%USERPROFILE%\Downloads\cometapi-media\audio`
+  on Windows). Such models also get the host type `speech`, so
   OpenCode's own speech plumbing sees them too.
 
 Media models do not appear in the chat model picker — they are used by the media tools.
@@ -296,10 +298,9 @@ a **CometAPI медиа** row (next to Media and Obsidian), plus a command and t
 - an **Изображение / Видео / Аудио** switch;
 - the saved media models of that kind (added on the "CometAPI модели" settings page);
 - a prompt (or speech text) field, size/format and voice pickers;
-- a create button — images are saved to `~/Downloads/cometapi-images/`
-  (`%USERPROFILE%\Downloads\cometapi-images` on Windows), audio and video to
-  `~/.cache/opencode/cometapi-media/`; images preview inline, videos are polled until
-  ready (up to 12 minutes).
+- a create button — results are saved in `~/Downloads/cometapi-media/` under `audio/`,
+  `images/` and `video/` (`%USERPROFILE%\Downloads\cometapi-media\` on Windows); images
+  preview inline, videos are polled until ready (up to 12 minutes).
 
 The panel calls the `mediaStart`, `mediaPoll` and `mediaRead` RPC methods of the
 `cometapi.model-manager` contract.

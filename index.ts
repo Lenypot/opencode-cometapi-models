@@ -1363,14 +1363,15 @@ export default Plugin.define({
       return join(homedir(), "Downloads")
     }
 
-    function imagesDir(): string {
-      const dir = join(downloadsDir(), "cometapi-images")
-      mkdirSync(dir, { recursive: true })
-      return dir
+    /** Generated media lives in Downloads/cometapi-media with one subfolder per kind. */
+    function mediaDir(kind: "audio" | "images" | "video"): string {
+      const root = join(downloadsDir(), "cometapi-media")
+      for (const sub of ["audio", "images", "video"]) mkdirSync(join(root, sub), { recursive: true })
+      return join(root, kind)
     }
 
     let mediaSeq = 0
-    function saveGenerated(bytes: Uint8Array, ext: string, prefix: string, dir = mediaCacheDir()): string {
+    function saveGenerated(bytes: Uint8Array, ext: string, prefix: string, dir: string): string {
       // A counter keeps variants made in one millisecond (a batch, parallel batches) apart.
       mediaSeq += 1
       const path = join(dir, prefix + "-" + Date.now() + "-" + mediaSeq + "." + ext)
@@ -1493,7 +1494,7 @@ export default Plugin.define({
       if (!items.length) throw new Error("CometAPI вернул изображение в неизвестном формате.")
       const paths: string[] = []
       let bytes = 0
-      const dir = imagesDir()
+      const dir = mediaDir("images")
       for (const item of items) {
         let data: Uint8Array
         if (typeof item?.b64_json === "string" && item.b64_json) {
@@ -1535,7 +1536,7 @@ export default Plugin.define({
         "Аудио",
       )
       const bytes = new Uint8Array(await response.arrayBuffer())
-      return { path: saveGenerated(bytes, "mp3", "audio"), bytes: bytes.length }
+      return { path: saveGenerated(bytes, "mp3", "audio", mediaDir("audio")), bytes: bytes.length }
     }
 
     async function startStudioVideo(model: string, prompt: string, seconds: number, size: string) {
@@ -1594,7 +1595,7 @@ export default Plugin.define({
         try {
           const download = await cometCall(url, { method: "GET" }, "Видео")
           const bytes = new Uint8Array(await download.arrayBuffer())
-          job.path = saveGenerated(bytes, "mp4", "video")
+          job.path = saveGenerated(bytes, "mp4", "video", mediaDir("video"))
           job.bytes = bytes.length
           job.state = "done"
         } catch (error) {
@@ -1672,7 +1673,12 @@ export default Plugin.define({
       mediaPreview: async (input: any) => {
         const path = String(input?.path ?? "")
         const dir = mediaCacheDir()
-        const inside = path.startsWith(dir + "/") || path.startsWith(dir + "\\")
+        const mediaRoot = join(downloadsDir(), "cometapi-media")
+        const inside =
+          path.startsWith(dir + "/") ||
+          path.startsWith(dir + "\\") ||
+          path.startsWith(mediaRoot + "/") ||
+          path.startsWith(mediaRoot + "\\")
         const file = basename(path)
         const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase()
         // References come from wherever the user picked them, so images are let in from outside.
@@ -1907,8 +1913,7 @@ export default Plugin.define({
             )
           }
           const bytes = Buffer.from(await response.arrayBuffer())
-          const dir = join(homedir(), ".cache", "opencode", "cometapi-media")
-          mkdirSync(dir, { recursive: true })
+          const dir = mediaDir("audio")
           const path = join(dir, `audio-${Date.now()}.${format === "pcm" ? "pcm" : format}`)
           writeFileSync(path, bytes)
           const mime = response.headers.get("content-type")?.split(";")[0] || (format === "mp3" ? "audio/mpeg" : `audio/${format}`)
@@ -2064,8 +2069,7 @@ export default Plugin.define({
               `Видео готово, но не скачалось (${videoUrl}): ${error instanceof Error ? error.message : String(error)}`,
             )
           }
-          const dir = join(homedir(), ".cache", "opencode", "cometapi-media")
-          mkdirSync(dir, { recursive: true })
+          const dir = mediaDir("video")
           const path = join(dir, `video-${Date.now()}.mp4`)
           writeFileSync(path, bytes)
           return {
