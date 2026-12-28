@@ -1,6 +1,7 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { unwatchFile, watchFile, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync, chmodSync, statSync, copyFileSync, readdirSync, unlinkSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { Models } from "./rpc"
@@ -1344,8 +1345,11 @@ export default Plugin.define({
       return dir
     }
 
+    let mediaSeq = 0
     function saveGenerated(bytes: Uint8Array, ext: string, prefix: string): string {
-      const path = join(mediaCacheDir(), prefix + "-" + Date.now() + "." + ext)
+      // A counter keeps variants made in one millisecond (a batch, parallel batches) apart.
+      mediaSeq += 1
+      const path = join(mediaCacheDir(), prefix + "-" + Date.now() + "-" + mediaSeq + "." + ext)
       writeFileSync(path, bytes)
       return path
     }
@@ -1389,7 +1393,7 @@ export default Plugin.define({
     }
 
     /** One CometAPI call with a readable failure instead of a raw fetch error. */
-    async function cometCall(url: string, init: RequestInit, label: string): Promise<Response> {
+    async function cometCall(url: string, init: RequestInit, label: string, timeoutMs = 180000): Promise<Response> {
       if (!apiKey) {
         throw new Error("Ключ CometAPI не найден. Задайте его в Настройки → CometAPI модели или в " + apiKeyEnv + ".")
       }
@@ -1398,7 +1402,7 @@ export default Plugin.define({
         response = await fetch(url, {
           ...init,
           headers: { authorization: `Bearer ${apiKey}`, accept: "application/json", ...(init.headers ?? {}) },
-          signal: AbortSignal.timeout(180000),
+          signal: AbortSignal.timeout(timeoutMs),
         })
       } catch (error) {
         const name = error instanceof Error ? error.name : ""
@@ -1425,26 +1429,74 @@ export default Plugin.define({
       return model
     }
 
-    async function startStudioImage(model: string, prompt: string, size: string) {
-      const body: Record<string, unknown> = { model, prompt }
-      if (/^\d+x\d+$/.test(size)) body.size = size
-      const response = await cometCall(
-        openaiBaseURL + "/images/generations",
-        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
-        "Изображение",
-      )
-      const payload: any = await response.json().catch(() => null)
-      const item = Array.isArray(payload?.data) ? payload.data[0] : null
-      let bytes: Uint8Array
-      if (typeof item?.b64_json === "string" && item.b64_json) {
-        bytes = Buffer.from(item.b64_json, "base64")
-      } else if (typeof item?.url === "string" && item.url) {
-        const download = await cometCall(item.url, { method: "GET" }, "Изображение")
-        bytes = new Uint8Array(await download.arrayBuffer())
+    const IMAGE_MIME: Record<string, string> = {
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      webp: "image/webp",
+      gif: "image/gif",
+      bmp: "image/bmp",
+      avif: "image/avif",
+    }
+
+    /** One request for up to four pictures: an edit when references are attached, else a plain generation. */
+    async function imageBatch(model: string, prompt: string, size: string, count: number, references: string[]) {
+      let response: Response
+      if (references.length) {
+        const form = new FormData()
+        form.append("model", model)
+        form.append("prompt", prompt)
+        if (/^\d+x\d+$/.test(size)) form.append("size", size)
+        form.append("n", String(count))
+        for (const file of references) {
+          const ext = basename(file).slice(basename(file).lastIndexOf(".") + 1).toLowerCase()
+          form.append("image[]", new Blob([readFileSync(file)], { type: IMAGE_MIME[ext] || "image/png" }), basename(file))
+        }
+        // A picture with references takes minutes: the 3-minute default killed a real edit at 159 s.
+        response = await cometCall(openaiBaseURL + "/images/edits", { method: "POST", body: form }, "Изображение", 600000)
       } else {
-        throw new Error("CometAPI вернул изображение в неизвестном формате.")
+        const body: Record<string, unknown> = { model, prompt, n: count }
+        if (/^\d+x\d+$/.test(size)) body.size = size
+        response = await cometCall(
+          openaiBaseURL + "/images/generations",
+          { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+          "Изображение",
+          600000,
+        )
       }
-      return { path: saveGenerated(bytes, "png", "image"), bytes: bytes.length }
+      const payload: any = await response.json().catch(() => null)
+      const items = Array.isArray(payload?.data) ? payload.data.slice(0, count) : []
+      if (!items.length) throw new Error("CometAPI вернул изображение в неизвестном формате.")
+      const paths: string[] = []
+      let bytes = 0
+      for (const item of items) {
+        let data: Uint8Array
+        if (typeof item?.b64_json === "string" && item.b64_json) {
+          data = Buffer.from(item.b64_json, "base64")
+        } else if (typeof item?.url === "string" && item.url) {
+          const download = await cometCall(item.url, { method: "GET" }, "Изображение", 600000)
+          data = new Uint8Array(await download.arrayBuffer())
+        } else {
+          throw new Error("CometAPI вернул изображение в неизвестном формате.")
+        }
+        paths.push(saveGenerated(data, "png", "image"))
+        bytes += data.length
+      }
+      return { paths, bytes }
+    }
+
+    /**
+     * Makes 1..16 pictures at once. Batches of four run in parallel: one request never hits a
+     * provider's per-call `n` limit, and a full grid arrives sooner than in a single call.
+     */
+    async function startStudioImage(model: string, prompt: string, size: string, count: number, references: string[]) {
+      const total = Math.min(Math.max(Math.round(count) || 1, 1), 16)
+      const sizes: number[] = []
+      for (let left = total; left > 0; left -= 4) sizes.push(Math.min(left, 4))
+      const parts = await Promise.all(sizes.map((n) => imageBatch(model, prompt, size, n, references)))
+      const paths = parts.flatMap((part) => part.paths)
+      const bytes = parts.reduce((sum, part) => sum + part.bytes, 0)
+      return { path: paths[0], paths, bytes }
     }
 
     async function startStudioSpeech(model: string, text: string, voice: string) {
@@ -1553,8 +1605,19 @@ export default Plugin.define({
         if (!prompt) throw new Error("Пустой запрос: напишите, что создать.")
         const model = studioModel(kind, input?.model)
         if (kind === "image") {
-          const out = await startStudioImage(model, prompt, typeof input?.size === "string" ? input.size : "")
-          return { state: "done", kind, model, path: out.path, bytes: out.bytes }
+          const count = Math.round(amount(input?.count, 1))
+          const references: string[] = []
+          for (const raw of Array.isArray(input?.references) ? input.references : []) {
+            const file = String(raw ?? "")
+            if (!file) continue
+            const ext = basename(file).slice(basename(file).lastIndexOf(".") + 1).toLowerCase()
+            if (!IMAGE_MIME[ext]) throw new Error("Референс должен быть картинкой: " + basename(file))
+            if (!existsSync(file)) throw new Error("Референс не найден: " + file)
+            if (statSync(file).size > 20 * 1024 * 1024) throw new Error("Референс больше 20 МБ: " + basename(file))
+            references.push(file)
+          }
+          const out = await startStudioImage(model, prompt, typeof input?.size === "string" ? input.size : "", count, references)
+          return { state: "done", kind, model, path: out.path, paths: out.paths, bytes: out.bytes }
         }
         if (kind === "audio") {
           const voice = typeof input?.voice === "string" && input.voice.trim() ? input.voice.trim() : "alloy"
@@ -1584,17 +1647,20 @@ export default Plugin.define({
       mediaPreview: async (input: any) => {
         const path = String(input?.path ?? "")
         const dir = mediaCacheDir()
-        if (!path.startsWith(dir + "/") && !path.startsWith(dir + "\\")) {
-          throw new Error("Файл вне каталога медиа.")
-        }
+        const inside = path.startsWith(dir + "/") || path.startsWith(dir + "\\")
+        const file = basename(path)
+        const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase()
+        // References come from wherever the user picked them, so images are let in from outside.
+        if (!inside && !IMAGE_MIME[ext]) throw new Error("Файл вне каталога медиа.")
+        if (!existsSync(path)) throw new Error("Файл не найден: " + file)
         // The desktop window only loads media from the plugin's own folder (plugin-relative src),
         // and that folder is the manifest's directory (gui/), not the package root.
         const previewDir = join(dirname(fileURLToPath(import.meta.url)), "gui", "preview")
         mkdirSync(previewDir, { recursive: true })
-        const name = basename(path)
+        // Two picked files can share a name: a path tag keeps their previews apart.
+        const name = inside ? file : "ref-" + createHash("sha1").update(path).digest("hex").slice(0, 8) + "-" + file.replace(/[^\w.\-]+/g, "_")
         const target = join(previewDir, name)
         copyFileSync(path, target)
-        const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase()
         let poster = ""
         if (ext === "mp4" || ext === "webm" || ext === "mov" || ext === "m4v") {
           const still = name.slice(0, name.lastIndexOf(".")) + ".jpg"
@@ -1603,7 +1669,8 @@ export default Plugin.define({
         const files = readdirSync(previewDir)
           .map((file) => ({ file, at: statSync(join(previewDir, file)).mtimeMs }))
           .sort((left, right) => right.at - left.at)
-        for (const old of files.slice(6)) {
+        // A grid of up to 16 variants plus up to 16 references must all stay copyable.
+        for (const old of files.slice(48)) {
           try {
             unlinkSync(join(previewDir, old.file))
           } catch {}

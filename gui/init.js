@@ -97,6 +97,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const Layout = ctx.GetService("Layout")
   const Audio = ctx.GetService("Audio")
   const Images = ctx.GetService("Images")
+  const Workspace = ctx.GetService("Workspace")
 
   const changed = ctx.CreateSignal()
   const search = ctx.CreateEditor("")
@@ -1057,18 +1058,22 @@ module.exports = plugin.defineWindow((ctx) => {
     kind: "image",
     prompt: ctx.CreateEditor(""),
     seconds: ctx.CreateEditor("5"),
-    imageSize: "1024x1024",
+    imageSize: "",
     videoSize: "1280x720",
     voice: "alloy",
     model: "",
+    countMode: "2",
+    countEditor: ctx.CreateEditor(""),
+    refs: [],
+    previews: [],
+    hover: null,
+    refHover: null,
     busy: false,
     job: null,
     progress: null,
     result: null,
     preview: null,
     poster: null,
-    imageId: null,
-    posterId: null,
     playing: false,
     error: "",
     loading: false,
@@ -1081,6 +1086,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ]
 
   const STUDIO_IMAGE_SIZES = [
+    { value: "", label: "По умолчанию" },
     { value: "1024x1024", label: "Квадратное · 1024×1024" },
     { value: "1536x1024", label: "Широкое · 1536×1024" },
     { value: "1024x1536", label: "Вертикальное · 1024×1536" },
@@ -1092,6 +1098,14 @@ module.exports = plugin.defineWindow((ctx) => {
     { value: "720x1280", label: "720p · 9:16" },
     { value: "1080x1920", label: "1080p · 9:16" },
     { value: "960x960", label: "720p · 1:1" },
+  ]
+
+  const STUDIO_COUNTS = [
+    { id: "1", label: "1" },
+    { id: "2", label: "2" },
+    { id: "4", label: "4" },
+    { id: "8", label: "8" },
+    { id: "custom", label: "Своё" },
   ]
 
   const STUDIO_VOICES = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"].map((voice) => ({
@@ -1144,20 +1158,39 @@ module.exports = plugin.defineWindow((ctx) => {
       fire()
       return
     }
+    let count = 2
+    if (kind === "image") {
+      if (studio.countMode === "custom") {
+        count = Math.round(toNumber(studio.countEditor.Text().trim()))
+        if (!Number.isFinite(count) || count < 1 || count > 16) {
+          studio.error = "Количество вариантов — целое число от 1 до 16."
+          fire()
+          return
+        }
+      } else {
+        count = toNumber(studio.countMode) || 2
+      }
+    }
     studio.busy = true
     studio.error = ""
     studio.result = null
     studio.preview = null
     studio.poster = null
-    studio.imageId = null
-    studio.posterId = null
+    studio.previews = []
+    studio.hover = null
+    studio.refHover = null
     studio.playing = false
     studio.progress = null
     studio.job = null
     fire()
     try {
       const input = { kind, prompt, model }
-      if (kind === "image") input.size = studio.imageSize
+      if (kind === "image") {
+        if (studio.imageSize) input.size = studio.imageSize
+        input.count = count
+        const references = studio.refs.map((ref) => ref.path).filter((path) => !!path)
+        if (references.length) input.references = references
+      }
       if (kind === "video") {
         input.size = studio.videoSize
         input.seconds = toNumber(studio.seconds.Text()) || 5
@@ -1198,42 +1231,130 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  /** Keeps the finished file and copies it beside the plugin, where the panel can play it. */
+  /** Keeps the finished files and copies them beside the plugin, where the panel can show them. */
   async function studioFinish(out) {
+    const paths = Array.isArray(out.paths) && out.paths.length ? out.paths : out.path ? [out.path] : []
     studio.result = {
       kind: out.kind || studio.kind,
       model: out.model || studioModelID(studio.kind),
-      path: out.path,
+      path: paths[0] || "",
+      paths,
       bytes: out.bytes || 0,
     }
     studio.preview = null
     studio.poster = null
-    studio.imageId = null
-    studio.posterId = null
+    studio.previews = []
     studio.playing = false
     try {
-      const made = await rpc("mediaPreview", { path: out.path })
-      studio.preview = made.src || null
-      studio.poster = made.poster || null
-      // Start the loads now and keep their ids: the panel's memo version reads their state,
-      // so the picture appears when it lands instead of waiting for some other redraw.
-      if (studio.preview && studio.result.kind === "image") studio.imageId = Images.Load(studio.preview)
-      if (studio.poster && studio.result.kind === "video") studio.posterId = Images.Load(studio.poster)
+      if (studio.result.kind === "image") {
+        // Every variant gets its own copy beside the plugin; the copies run together.
+        const made = await Promise.all(paths.map((path) => rpc("mediaPreview", { path }).catch(() => null)))
+        studio.previews = paths.map((path, index) => ({
+          path,
+          src: made[index] && made[index].src ? made[index].src : null,
+        }))
+      } else {
+        const made = await rpc("mediaPreview", { path: studio.result.path })
+        studio.preview = made.src || null
+        studio.poster = made.poster || null
+      }
     } catch {
       studio.preview = null
     }
-    studioNotify("Готово", out.path)
+    studioNotify("Готово", studio.result.path)
+  }
+
+  // Thumbnails only: the store keeps ~64 MiB of decoded pixels and drops old entries past that
+  // (a full-size 2327x2980 reference alone weighs ~37 MiB). Downscaled loads stay tiny, and a
+  // kept ImageId outlives them never: it is re-asked by src on every render.
+  const REF_LOAD = { maxSize: 256 }
+  const VARIANT_LOAD = { maxSize: 512 }
+
+  /**
+   * The id of a plugin picture, asked from the host by `src` each time. This is what keeps it
+   * right: when the window's image store drops an old entry under its byte budget, its old
+   * `ImageId` reads as "failed" (which used to show «нет») although the file is fine; loading
+   * the same src hands back a fresh id and the picture comes back.
+   */
+  function imageIdFor(src, opts) {
+    if (!src) return 0
+    return opts ? Images.Load(src, opts) : Images.Load(src)
+  }
+
+  function imageLoadStatus(src, opts) {
+    if (!src) return "failed"
+    return Images.State(imageIdFor(src, opts)).status
   }
 
   /** What the finished file's preview draws with: image loads and the video player's failure. */
   function studioPreviewVersion() {
     const parts = []
-    if (studio.imageId) parts.push("i:" + Images.State(studio.imageId).status)
-    if (studio.posterId) parts.push("p:" + Images.State(studio.posterId).status)
-    if (studio.preview && studio.result && studio.result.kind === "video") {
-      parts.push("v:" + Images.VideoFailed(studio.preview))
+    for (const item of studio.previews) if (item.src) parts.push("i:" + imageLoadStatus(item.src, VARIANT_LOAD))
+    for (const ref of studio.refs) if (ref.src) parts.push("r:" + imageLoadStatus(ref.src, REF_LOAD))
+    if (studio.result && studio.result.kind === "video") {
+      if (studio.poster) parts.push("p:" + imageLoadStatus(studio.poster))
+      if (studio.preview) parts.push("v:" + Images.VideoFailed(studio.preview))
     }
     return parts.join(",")
+  }
+
+  /** The pointer entered or left variant `index`: its + shows only under the pointer. */
+  function studioHoverVariant(index, event) {
+    const entered = !!(event && event.entered)
+    const next = entered ? index : studio.hover === index ? null : studio.hover
+    if (studio.hover === next) return
+    studio.hover = next
+    fire()
+  }
+
+  function studioHoverRef(index, event) {
+    const entered = !!(event && event.entered)
+    const next = entered ? index : studio.refHover === index ? null : studio.refHover
+    if (studio.refHover === next) return
+    studio.refHover = next
+    fire()
+  }
+
+  /** Puts a finished picture among the references for the next request. */
+  function studioAttach(item) {
+    if (!item || !item.path || studio.refs.some((ref) => ref.path === item.path)) return
+    studio.refs = studio.refs.concat([
+      { path: item.path, src: item.src || null, name: String(item.path).split("/").pop() || "Референс" },
+    ])
+    fire()
+  }
+
+  function studioRemoveRef(index) {
+    studio.refs = studio.refs.filter((_, at) => at !== index)
+    fire()
+  }
+
+  /** Asks for picture files and copies each beside the plugin for the reference strip. */
+  async function studioPickRefs() {
+    if (studio.busy) return
+    let picked = null
+    try {
+      picked = await Workspace.PickFileAsync({
+        title: "Выбрать референсы",
+        multiple: true,
+        extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"],
+      })
+    } catch {}
+    if (!picked || !picked.length) return
+    const added = []
+    for (const path of picked) {
+      if (!path || studio.refs.some((ref) => ref.path === path)) continue
+      try {
+        const made = await rpc("mediaPreview", { path })
+        const src = made && made.src ? made.src : null
+        if (!src) continue
+        added.push({ path, src, name: String(path).split("/").pop() || "Референс" })
+      } catch (error) {
+        studio.error = errText(error)
+      }
+    }
+    if (added.length) studio.refs = studio.refs.concat(added)
+    fire()
   }
 
   /** Plays the finished audio clip; a second press stops it. */
@@ -1261,7 +1382,7 @@ module.exports = plugin.defineWindow((ctx) => {
         studio.loading = false
       })
     }
-    return view.Memo("cometapi-studio", `${revision}|${fieldVersion(studio.prompt, studio.seconds)}|${studioPreviewVersion()}`, () => {
+    return view.Memo("cometapi-studio", `${revision}|${fieldVersion(studio.prompt, studio.seconds, studio.countEditor)}|${studio.hover}|${studio.refHover}|${studioPreviewVersion()}`, () => {
       const kind = studio.kind
       const models = studioModels(kind)
       const current = studioModelID(kind)
@@ -1331,6 +1452,73 @@ module.exports = plugin.defineWindow((ctx) => {
       )
 
       if (kind === "image") {
+        const tiles = studio.refs.map((ref, index) => {
+          const failed = !ref.src || imageLoadStatus(ref.src, REF_LOAD) === "failed"
+          const children = failed
+            ? [ui.text("нет", { size: 11, color: "text-weak" })]
+            : [
+                ui.image({
+                  key: "studio-ref-image-" + index,
+                  w: "full",
+                  h: "full",
+                  fit: "cover",
+                  image: imageIdFor(ref.src, REF_LOAD),
+                  label: ref.name || "Референс",
+                  help: ref.path,
+                  preview: true,
+                }),
+              ]
+          // The remove button belongs to the tile itself, so even a placeholder that could not
+          // load can still be taken out.
+          if (studio.refHover === index) {
+            children.push(
+              ui.box({ key: "studio-ref-del-box-" + index, pin: { top: 3, right: 3 } }, [
+                ui.button({
+                  key: "studio-ref-del-" + index,
+                  icon: "close",
+                  size: "small",
+                  variant: "neutral",
+                  help: "Убрать референс",
+                  onPress: view.Handler(() => studioRemoveRef(index)),
+                }),
+              ]),
+            )
+          }
+          return ui.box(
+            {
+              key: "studio-ref-" + index,
+              w: 72,
+              h: 72,
+              radius: 8,
+              clip: 8,
+              fill: "surface-1",
+              center: failed,
+              onHover: view.Handler((event) => studioHoverRef(index, event)),
+            },
+            children,
+          )
+        })
+        const refsKids = []
+        if (studio.refs.length) {
+          refsKids.push(ui.text("Референсы для следующего запроса: " + studio.refs.length, { size: 11, color: "text-weaker" }))
+          refsKids.push(ui.box({ key: "studio-refs-row", w: "full", gap: 8, wrap: true, align: "center" }, tiles))
+        }
+        refsKids.push(
+          ui.button({
+            key: "studio-ref-add",
+            text: "Добавить референс",
+            icon: "plus",
+            size: "small",
+            variant: "neutral",
+            disabled: studio.busy,
+            help: "Прикрепить картинку-референс к следующему запросу",
+            onPress: view.Handler(() => void studioPickRefs()),
+          }),
+        )
+        form.push(ui.col({ key: "studio-refs", w: "full", gap: 6, align: "start" }, refsKids))
+      }
+
+      if (kind === "image") {
         form.push(
           ui.select({
             key: "studio-image-size",
@@ -1395,35 +1583,69 @@ module.exports = plugin.defineWindow((ctx) => {
         )
       }
 
-      form.push(
-        ui.row({ key: "studio-actions", w: "full", gap: 8, align: "center" }, [
-          ui.button({
-            key: "studio-go",
-            text: studio.busy
-              ? kind === "video"
-                ? "Создаю видео…"
-                : kind === "audio"
-                  ? "Озвучиваю…"
-                  : "Рисую…"
-              : kind === "video"
-                ? "Создать видео"
-                : kind === "audio"
-                  ? "Озвучить"
-                  : "Нарисовать",
-            variant: "primary",
-            disabled: studio.busy || models.length === 0,
-            onPress: view.Handler(() => void studioCreate()),
-          }),
-          ui.spacer(),
-          studio.busy && studio.job
-            ? ui.badge({
-                key: "studio-progress",
-                text: studio.progress != null ? studio.progress + " %" : "в очереди",
-                variant: "neutral",
-              })
-            : ui.text("", { size: 1 }),
-        ]),
+      const actions = []
+      actions.push(
+        ui.button({
+          key: "studio-go",
+          text: studio.busy
+            ? kind === "video"
+              ? "Создаю видео…"
+              : kind === "audio"
+                ? "Озвучиваю…"
+                : "Рисую…"
+            : kind === "video"
+              ? "Создать видео"
+              : kind === "audio"
+                ? "Озвучить"
+                : "Нарисовать",
+          variant: "primary",
+          disabled: studio.busy || models.length === 0,
+          onPress: view.Handler(() => void studioCreate()),
+        }),
       )
+      if (kind === "image") {
+        actions.push(
+          ui.segmented({
+            key: "studio-count",
+            items: STUDIO_COUNTS,
+            value: studio.countMode,
+            showLabels: true,
+            onChange: view.Handler((event) => {
+              const next = event && event.value
+              studio.countMode = next === "1" || next === "4" || next === "8" || next === "custom" ? next : "2"
+              fire()
+            }),
+          }),
+        )
+      }
+      actions.push(ui.spacer())
+      actions.push(
+        studio.busy && studio.job
+          ? ui.badge({
+              key: "studio-progress",
+              text: studio.progress != null ? studio.progress + " %" : "в очереди",
+              variant: "neutral",
+            })
+          : ui.text("", { size: 1 }),
+      )
+      form.push(ui.row({ key: "studio-actions", w: "full", gap: 8, align: "center" }, actions))
+
+      if (kind === "image" && studio.countMode === "custom") {
+        form.push(
+          ui.row({ key: "studio-count-custom", w: "full", gap: 8, align: "center" }, [
+            ui.text("Вариантов (1–16)", { size: 11, color: "text-weaker", grow: 1 }),
+            ui.field({
+              key: "studio-count-input",
+              editor: studio.countEditor,
+              placeholder: "3",
+              disabled: studio.busy,
+              w: 76,
+              shrink: true,
+              minW: 0,
+            }),
+          ]),
+        )
+      }
 
       parts.push(ui.col({ key: "studio-form", w: "full", gap: 12, px: 16, py: 4, minH: 0 }, form))
 
@@ -1455,15 +1677,66 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.text(result.model || "", { size: 11, color: "text-weaker", truncate: true, shrink: true, grow: 1 }),
           ]),
         )
-        // The preview fills the space the form leaves: a picture, a player, or a play button.
+        // The results fill the space the form leaves: a grid of pictures, a player, or a play button.
         const box = { w: "full", grow: 1, minH: 160, fit: "contain", radius: 8 }
-        if (studio.preview && result.kind === "image") {
-          const failed = studio.imageId && Images.State(studio.imageId).status === "failed"
-          if (failed) {
-            cards.push(ui.text("Не удалось открыть картинку для предпросмотра.", { size: 11, color: "text-weak", wrap: true }))
-          } else {
-            cards.push(ui.image({ ...box, key: "studio-image", src: studio.preview, label: "Результат", preview: true }))
-          }
+        if (result.kind === "image" && studio.previews.length) {
+          // Percentages leave room for the 8 pt gaps, so two/three/four tiles share a row
+          // even in a narrow panel instead of wrapping into a column.
+          const cols = Math.min(Math.max(studio.previews.length, 1), 4)
+          const lone = cols === 1
+          const width = cols === 1 ? "full" : cols === 2 ? "48%" : cols === 3 ? "31%" : "22%"
+          const tiles = studio.previews.map((item, index) => {
+            const failed = !item.src || imageLoadStatus(item.src, VARIANT_LOAD) === "failed"
+            if (failed) {
+              return ui.box(
+                { key: "studio-var-" + index, w: width, aspect: 1, radius: 8, fill: "surface-1", center: true, pad: 8 },
+                [ui.text("Картинка не открылась", { size: 11, color: "text-weak", wrap: true })],
+              )
+            }
+            const attached = studio.refs.some((ref) => ref.path === item.path)
+            const children = [
+              ui.image({
+                key: "studio-var-image-" + index,
+                w: "full",
+                h: "full",
+                fit: lone ? "contain" : "cover",
+                image: imageIdFor(item.src, VARIANT_LOAD),
+                label: "Вариант " + (index + 1),
+                help: item.path,
+                preview: true,
+              }),
+            ]
+            // The + appears under the pointer: this host doesn't light hover groups, so the
+            // hover event itself drives the render.
+            if (studio.hover === index || attached) {
+              children.push(
+                ui.box({ key: "studio-var-add-box-" + index, pin: { top: 5, right: 5 } }, [
+                  ui.button({
+                    key: "studio-var-add-" + index,
+                    icon: attached ? "check" : "plus",
+                    size: "small",
+                    variant: attached ? "neutral" : "primary",
+                    disabled: attached,
+                    help: attached ? "Уже референс" : "Взять как референс",
+                    onPress: view.Handler(() => studioAttach(item)),
+                  }),
+                ]),
+              )
+            }
+            return ui.box(
+              {
+                key: "studio-var-" + index,
+                w: width,
+                ...(lone ? { grow: 1, minH: 160 } : { aspect: 1 }),
+                radius: 8,
+                clip: 8,
+                fill: "surface-1",
+                onHover: view.Handler((event) => studioHoverVariant(index, event)),
+              },
+              children,
+            )
+          })
+          cards.push(lone ? tiles[0] : ui.box({ key: "studio-grid", w: "full", gap: 8, wrap: true, align: "start" }, tiles))
         }
         if (studio.preview && result.kind === "video") {
           // No H.264 decoder on this machine: the player refuses the file and the box stays empty.
