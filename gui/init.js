@@ -1062,7 +1062,7 @@ module.exports = plugin.defineWindow((ctx) => {
     videoSize: "1280x720",
     voice: "alloy",
     model: "",
-    countMode: "2",
+    countMode: "1",
     countEditor: ctx.CreateEditor(""),
     refs: [],
     previews: [],
@@ -1158,7 +1158,7 @@ module.exports = plugin.defineWindow((ctx) => {
       fire()
       return
     }
-    let count = 2
+    let count = 1
     if (kind === "image") {
       if (studio.countMode === "custom") {
         count = Math.round(toNumber(studio.countEditor.Text().trim()))
@@ -1168,7 +1168,7 @@ module.exports = plugin.defineWindow((ctx) => {
           return
         }
       } else {
-        count = toNumber(studio.countMode) || 2
+        count = toNumber(studio.countMode) || 1
       }
     }
     studio.busy = true
@@ -1612,7 +1612,7 @@ module.exports = plugin.defineWindow((ctx) => {
             showLabels: true,
             onChange: view.Handler((event) => {
               const next = event && event.value
-              studio.countMode = next === "1" || next === "4" || next === "8" || next === "custom" ? next : "2"
+              studio.countMode = next === "1" || next === "2" || next === "4" || next === "8" || next === "custom" ? next : "1"
               fire()
             }),
           }),

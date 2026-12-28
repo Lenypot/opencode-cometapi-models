@@ -1345,11 +1345,35 @@ export default Plugin.define({
       return dir
     }
 
+    /** The user's Downloads folder: localized on Linux, %USERPROFILE%\Downloads on Windows. */
+    function downloadsDir(): string {
+      if (process.platform === "win32") {
+        return join(process.env.USERPROFILE || homedir(), "Downloads")
+      }
+      try {
+        const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+        const text = readFileSync(join(config, "user-dirs.dirs"), "utf8")
+        const match = text.match(/^XDG_DOWNLOAD_DIR=["']([^"']+)["']/m)
+        if (match) {
+          const raw = match[1]
+          const value = raw === "$HOME" || raw.startsWith("$HOME/") ? homedir() + raw.slice(5) : raw
+          if (value.startsWith("/") && !value.includes("$")) return value
+        }
+      } catch {}
+      return join(homedir(), "Downloads")
+    }
+
+    function imagesDir(): string {
+      const dir = join(downloadsDir(), "cometapi-images")
+      mkdirSync(dir, { recursive: true })
+      return dir
+    }
+
     let mediaSeq = 0
-    function saveGenerated(bytes: Uint8Array, ext: string, prefix: string): string {
+    function saveGenerated(bytes: Uint8Array, ext: string, prefix: string, dir = mediaCacheDir()): string {
       // A counter keeps variants made in one millisecond (a batch, parallel batches) apart.
       mediaSeq += 1
-      const path = join(mediaCacheDir(), prefix + "-" + Date.now() + "-" + mediaSeq + "." + ext)
+      const path = join(dir, prefix + "-" + Date.now() + "-" + mediaSeq + "." + ext)
       writeFileSync(path, bytes)
       return path
     }
@@ -1469,6 +1493,7 @@ export default Plugin.define({
       if (!items.length) throw new Error("CometAPI вернул изображение в неизвестном формате.")
       const paths: string[] = []
       let bytes = 0
+      const dir = imagesDir()
       for (const item of items) {
         let data: Uint8Array
         if (typeof item?.b64_json === "string" && item.b64_json) {
@@ -1479,7 +1504,7 @@ export default Plugin.define({
         } else {
           throw new Error("CometAPI вернул изображение в неизвестном формате.")
         }
-        paths.push(saveGenerated(data, "png", "image"))
+        paths.push(saveGenerated(data, "png", "image", dir))
         bytes += data.length
       }
       return { paths, bytes }

@@ -296,8 +296,10 @@ a **CometAPI медиа** row (next to Media and Obsidian), plus a command and t
 - an **Изображение / Видео / Аудио** switch;
 - the saved media models of that kind (added on the "CometAPI модели" settings page);
 - a prompt (or speech text) field, size/format and voice pickers;
-- a create button — the result is saved to `~/.cache/opencode/cometapi-media/`; images
-  preview inline, videos are polled until ready (up to 12 minutes).
+- a create button — images are saved to `~/Downloads/cometapi-images/`
+  (`%USERPROFILE%\Downloads\cometapi-images` on Windows), audio and video to
+  `~/.cache/opencode/cometapi-media/`; images preview inline, videos are polled until
+  ready (up to 12 minutes).
 
 The panel calls the `mediaStart`, `mediaPoll` and `mediaRead` RPC methods of the
 `cometapi.model-manager` contract.
