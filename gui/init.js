@@ -149,6 +149,7 @@ module.exports = plugin.defineWindow((ctx) => {
     balanceError: "",
     balanceDays: 30,
     balanceHover: null,
+    balanceColor: null,
     balanceBusy: false,
   }
 
@@ -229,6 +230,7 @@ module.exports = plugin.defineWindow((ctx) => {
   async function loadBalance(days) {
     state.balanceDays = Number(days) || 30
     state.balanceHover = null
+    state.balanceColor = null
     state.balanceBusy = true
     state.balanceError = ""
     fire()
@@ -895,7 +897,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const maxDay = Math.max(0, ...daily.map((day) => day.used || 0)) || 1
         const PLOT_H = 148
         const CARD_W = 240
-        const tipRowsFor = (day) => {
+        const tipRowsFor = (day, dayIndex) => {
           const tipRows = []
           tipRows.push(
             ui.row({ key: "daily-tip-head", gap: 6, align: "center", w: "full" }, [
@@ -915,18 +917,29 @@ module.exports = plugin.defineWindow((ctx) => {
           if (dayModels.length > 0) {
             tipRows.push(ui.box({ key: "daily-tip-divider", w: "full", h: 1, fill: "border-weak" }))
             dayModels.forEach((item, itemIndex) => {
+              const picked = state.balanceColor && state.balanceColor.day === dayIndex && state.balanceColor.name === item.name
               tipRows.push(
-                ui.row({ key: "daily-tip-model-" + itemIndex, gap: 6, align: "center", w: "full" }, [
-                  ui.box({
-                    w: 8,
-                    h: 8,
-                    radius: 2,
-                    shrink: true,
-                    fill: modelColors.get(item.name) || "text-weaker",
-                  }),
-                  ui.text(item.name, { size: 11, color: "text-base", grow: 1, truncate: true }),
-                  ui.text(money(item.used), { size: 11, color: "text-base", tabular: true }),
-                ]),
+                ui.row(
+                  {
+                    key: "daily-tip-model-" + itemIndex,
+                    gap: 6,
+                    align: "center",
+                    w: "full",
+                    radius: 4,
+                    ...(picked ? { fill: "surface-hover" } : {}),
+                  },
+                  [
+                    ui.box({
+                      w: 8,
+                      h: 8,
+                      radius: 2,
+                      shrink: true,
+                      fill: modelColors.get(item.name) || "text-weaker",
+                    }),
+                    ui.text(item.name, { size: 11, color: "text-base", grow: 1, truncate: true }),
+                    ui.text(money(item.used), { size: 11, color: "text-base", tabular: true }),
+                  ],
+                ),
               )
             })
           } else {
@@ -945,12 +958,26 @@ module.exports = plugin.defineWindow((ctx) => {
           if (modelItems.length > 0) {
             for (const item of modelItems) {
               const share = total > 0 ? (item.used || 0) / total : 0
+              const segKey = "daily-seg-" + index + "-" + segments.length
               segments.push(
                 ui.box({
-                  key: "daily-seg-" + index + "-" + segments.length,
+                  key: segKey,
                   w: "full",
                   h: Math.max(0.5, barHeight * share),
                   fill: modelColors.get(item.name) || "text-weaker",
+                  onHover: view.Handler((event) => {
+                    const entered = !!(event && event.entered)
+                    const current = state.balanceColor
+                    if (entered) {
+                      if (state.balanceHover === index && current && current.day === index && current.name === item.name) return
+                      state.balanceHover = index
+                      state.balanceColor = { day: index, name: item.name }
+                      fire()
+                    } else if (current && current.day === index && current.name === item.name) {
+                      state.balanceColor = null
+                      fire()
+                    }
+                  }),
                 }),
               )
             }
@@ -973,8 +1000,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 onHover: view.Handler((event) => {
                   const entered = !!(event && event.entered)
                   const next = entered ? index : state.balanceHover === index ? null : state.balanceHover
-                  if (state.balanceHover === next) return
+                  const clearColor = state.balanceColor && (entered ? state.balanceColor.day !== index : state.balanceColor.day === index)
+                  if (state.balanceHover === next && !clearColor) return
                   state.balanceHover = next
+                  if (clearColor) state.balanceColor = null
                   fire()
                 }),
               },
@@ -999,7 +1028,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     ...(index < daily.length / 2 ? { right: -(CARD_W + 8) } : { left: -(CARD_W + 8) }),
                   },
                 },
-                tipRowsFor(day),
+                tipRowsFor(day, index),
               ),
             )
           }
