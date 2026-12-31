@@ -148,8 +148,8 @@ module.exports = plugin.defineWindow((ctx) => {
     balance: null,
     balanceError: "",
     balanceDays: 30,
+    balanceHover: null,
     balanceBusy: false,
-    chartHover: null,
   }
 
   /** The open edit dialog's editors and picked levels, if any. */
@@ -228,9 +228,9 @@ module.exports = plugin.defineWindow((ctx) => {
 
   async function loadBalance(days) {
     state.balanceDays = Number(days) || 30
+    state.balanceHover = null
     state.balanceBusy = true
     state.balanceError = ""
-    state.chartHover = null
     fire()
     try {
       state.balance = await withRetry(() => rpc("balance", { days: state.balanceDays }))
@@ -882,7 +882,6 @@ module.exports = plugin.defineWindow((ctx) => {
         const daily = info.daily
         // Show about seven date labels so they never run into each other.
         const step = Math.max(1, Math.ceil(daily.length / 7))
-        const hovered = state.chartHover != null ? daily[state.chartHover] : null
         const totals = new Map()
         for (const day of daily) {
           for (const item of Array.isArray(day.models) ? day.models : []) {
@@ -895,8 +894,47 @@ module.exports = plugin.defineWindow((ctx) => {
         const modelColors = new Map(modelOrder.map((name, index) => [name, MODEL_COLORS[index % MODEL_COLORS.length]]))
         const maxDay = Math.max(0, ...daily.map((day) => day.used || 0)) || 1
         const PLOT_H = 148
+        const CARD_W = 240
+        const tipRowsFor = (day) => {
+          const tipRows = []
+          tipRows.push(
+            ui.row({ key: "daily-tip-head", gap: 6, align: "center", w: "full" }, [
+              ui.text(dayLabel(day.date), { size: 12, weight: "semibold", grow: 1 }),
+              ui.text("запросов " + count(day.requests), { size: 10, color: "text-weaker" }),
+            ]),
+          )
+          tipRows.push(
+            ui.row({ key: "daily-tip-total", gap: 8, align: "center", w: "full" }, [
+              ui.text("Всего", { size: 11, color: "text-weak", grow: 1 }),
+              ui.text(money(day.used), { size: 12, weight: "semibold", tabular: true }),
+            ]),
+          )
+          const dayModels = (Array.isArray(day.models) ? day.models : [])
+            .slice()
+            .sort((a, b) => (b.used || 0) - (a.used || 0))
+          if (dayModels.length > 0) {
+            tipRows.push(ui.box({ key: "daily-tip-divider", w: "full", h: 1, fill: "border-weak" }))
+            dayModels.forEach((item, itemIndex) => {
+              tipRows.push(
+                ui.row({ key: "daily-tip-model-" + itemIndex, gap: 6, align: "center", w: "full" }, [
+                  ui.box({
+                    w: 8,
+                    h: 8,
+                    radius: 2,
+                    shrink: true,
+                    fill: modelColors.get(item.name) || "text-weaker",
+                  }),
+                  ui.text(item.name, { size: 11, color: "text-base", grow: 1, truncate: true }),
+                  ui.text(money(item.used), { size: 11, color: "text-base", tabular: true }),
+                ]),
+              )
+            })
+          } else {
+            tipRows.push(ui.text("Нет данных по моделям", { size: 11, color: "text-weaker" }))
+          }
+          return tipRows
+        }
         const columns = daily.map((day, index) => {
-          const active = state.chartHover === index
           const modelItems = (Array.isArray(day.models) ? day.models : [])
             .filter((item) => (item.used || 0) > 0)
             .slice()
@@ -926,6 +964,45 @@ module.exports = plugin.defineWindow((ctx) => {
               }),
             )
           }
+          const children = [
+            ui.col(
+              {
+                key: "daily-bar-" + index,
+                w: "70%",
+                gap: 0,
+                onHover: view.Handler((event) => {
+                  const entered = !!(event && event.entered)
+                  const next = entered ? index : state.balanceHover === index ? null : state.balanceHover
+                  if (state.balanceHover === next) return
+                  state.balanceHover = next
+                  fire()
+                }),
+              },
+              segments,
+            ),
+          ]
+          if (state.balanceHover === index) {
+            children.push(
+              ui.col(
+                {
+                  key: "daily-hover-card-" + index,
+                  w: CARD_W,
+                  gap: 6,
+                  pad: 12,
+                  radius: 8,
+                  fill: "surface-1",
+                  border: "border-weak",
+                  shadow: "floating",
+                  raise: true,
+                  pin: {
+                    top: Math.max(0, PLOT_H - barHeight - 12),
+                    ...(index < daily.length / 2 ? { right: -(CARD_W + 8) } : { left: -(CARD_W + 8) }),
+                  },
+                },
+                tipRowsFor(day),
+              ),
+            )
+          }
           return ui.col(
             {
               key: "daily-col-" + index,
@@ -935,16 +1012,9 @@ module.exports = plugin.defineWindow((ctx) => {
               justify: "end",
               align: "center",
               radius: 4,
-              ...(active ? { fill: "surface-hover" } : {}),
-              onHover: view.Handler((event) => {
-                const entered = !!(event && event.entered)
-                const next = entered ? index : state.chartHover === index ? null : state.chartHover
-                if (state.chartHover === next) return
-                state.chartHover = next
-                fire()
-              }),
+              hover: "surface-hover",
             },
-            segments.length > 0 ? [ui.col({ w: "70%", gap: 0 }, segments)] : [],
+            children,
           )
         })
         const labels = daily.map((day, index) =>
@@ -956,73 +1026,12 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           ]),
         )
-        const tipRows = []
-        if (hovered) {
-          tipRows.push(
-            ui.row({ key: "daily-tip-head", gap: 6, align: "center", w: "full" }, [
-              ui.text(dayLabel(hovered.date), { size: 12, weight: "semibold", grow: 1 }),
-              ui.text("запросов " + count(hovered.requests), { size: 10, color: "text-weaker" }),
-            ]),
-          )
-          tipRows.push(
-            ui.row({ key: "daily-tip-total", gap: 8, align: "center", w: "full" }, [
-              ui.text("Всего", { size: 11, color: "text-weak", grow: 1 }),
-              ui.text(money(hovered.used), { size: 12, weight: "semibold", tabular: true }),
-            ]),
-          )
-          const dayModels = (Array.isArray(hovered.models) ? hovered.models : [])
-            .slice()
-            .sort((a, b) => (b.used || 0) - (a.used || 0))
-          if (dayModels.length > 0) {
-            tipRows.push(ui.box({ key: "daily-tip-divider", w: "full", h: 1, fill: "border-weak" }))
-            dayModels.forEach((item, index) => {
-              tipRows.push(
-                ui.row({ key: "daily-tip-model-" + index, gap: 6, align: "center", w: "full" }, [
-                  ui.box({
-                    w: 8,
-                    h: 8,
-                    radius: 2,
-                    shrink: true,
-                    fill: modelColors.get(item.name) || "text-weaker",
-                  }),
-                  ui.text(item.name, { size: 11, color: "text-base", grow: 1, truncate: true }),
-                  ui.text(money(item.used), { size: 11, color: "text-base", tabular: true }),
-                ]),
-              )
-            })
-          } else {
-            tipRows.push(ui.text("Нет данных по моделям", { size: 11, color: "text-weaker" }))
-          }
-        } else {
-          tipRows.push(
-            ui.text("Наведите на столбик — покажу расход по моделям за день.", {
-              size: 11,
-              color: "text-weaker",
-              wrap: true,
-            }),
-          )
-        }
         parts.push(
           ui.col({ key: "daily-chart", gap: 8, w: "full" }, [
             ui.text("Расход по дням", { size: 13, weight: "semibold" }),
-            ui.row({ key: "daily-chart-row", gap: 12, align: "start", w: "full" }, [
-              ui.col({ key: "daily-chart-plot", grow: 1, minW: 0, gap: 4 }, [
-                ui.row({ key: "daily-plot", w: "full", h: PLOT_H, gap: 0, align: "end" }, columns),
-                ui.row({ key: "daily-labels", w: "full", gap: 0, align: "center" }, labels),
-              ]),
-              ui.col(
-                {
-                  key: "daily-hover-card",
-                  w: 248,
-                  shrink: true,
-                  gap: 6,
-                  p: 10,
-                  radius: 8,
-                  fill: "surface-1",
-                  border: "border-weak",
-                },
-                tipRows,
-              ),
+            ui.col({ key: "daily-chart-plot", w: "full", gap: 4 }, [
+              ui.row({ key: "daily-plot", w: "full", h: PLOT_H, gap: 0, align: "end" }, columns),
+              ui.row({ key: "daily-labels", w: "full", gap: 0, align: "center" }, labels),
             ]),
           ]),
         )
