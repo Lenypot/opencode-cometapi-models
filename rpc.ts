@@ -101,6 +101,18 @@ const balanceOutputSchema = {
           date: { type: "string" },
           used: { type: "number" },
           requests: { type: "number" },
+          models: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                used: { type: "number" },
+              },
+              required: ["name", "used"],
+              additionalProperties: false,
+            },
+          },
         },
         required: ["date", "used", "requests"],
         additionalProperties: false,

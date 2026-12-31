@@ -605,6 +605,61 @@ function dailyRows(data: any): { date: string; used: number; requests: number }[
   return days.sort((a, b) => a.date.localeCompare(b.date))
 }
 
+/** Hourly per-model buckets from /api/data/self, grouped into CometAPI's UTC+8 days. */
+function modelUsageRows(rows: any[]): { date: string; name: string; used: number }[] {
+  const out: { date: string; name: string; used: number }[] = []
+  for (const item of rows) {
+    const created = amount(item?.created_at)
+    const name = String(item?.model_name ?? "").trim()
+    if (!created || !name) continue
+    const ms = created > 1e12 ? created : created * 1000
+    out.push({
+      date: new Date(ms + 8 * 3600000).toISOString().slice(0, 10),
+      name,
+      used: round6(amount(item?.quota) / QUOTA_PER_USD),
+    })
+  }
+  return out
+}
+
+/** Per-model spend needs the account token; query.cometapi.com has only per-token totals. */
+async function fetchModelUsage(token: string, startDate: string, endDate: string): Promise<any[]> {
+  const start = Date.parse(`${startDate}T00:00:00+08:00`)
+  const end = Date.parse(`${endDate}T23:59:59+08:00`)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return []
+  const urls: string[] = []
+  const chunk = 31 * 86400000
+  for (let from = start; from <= end; from += chunk) {
+    const to = Math.min(end, from + chunk - 1000)
+    urls.push(
+      `${API_BASE}/api/data/self?start_timestamp=${Math.floor(from / 1000)}&end_timestamp=${Math.floor(to / 1000)}`,
+    )
+  }
+  const pages = await Promise.all(
+    urls.map(async (url) => {
+      let last = "токен отклонён"
+      for (const header of ["Bea" + "rer " + token, token]) {
+        try {
+          const response = await fetch(url, {
+            headers: { accept: "application/json", authorization: header },
+            signal: AbortSignal.timeout(BALANCE_TIMEOUT),
+          })
+          if (response.ok) {
+            const data: any = await response.json().catch(() => null)
+            return Array.isArray(data?.data) ? data.data : []
+          }
+          last = `HTTP ${response.status}`
+          if (response.status !== 401 && response.status !== 403) break
+        } catch (error) {
+          last = error instanceof Error && error.name === "TimeoutError" ? "истекло время ожидания" : "нет связи с CometAPI"
+        }
+      }
+      throw new Error(`Расход по моделям: ${last}`)
+    }),
+  )
+  return pages.flat()
+}
+
 const PLUGIN_ID = "cometapi.model-manager"
 
 function pluginVersion(): string {
@@ -1158,7 +1213,7 @@ export default Plugin.define({
           key,
           keysFromConsole: false,
           keys: [] as { name: string; used: number; remaining: number }[],
-          daily: [] as { date: string; used: number; requests: number }[],
+          daily: [] as { date: string; used: number; requests: number; models: { name: string; used: number }[] }[],
           stats,
           warnings: [] as string[],
         }
@@ -1172,12 +1227,16 @@ export default Plugin.define({
       }
       const statsTask = accessToken ? fetchStats(accessToken) : Promise.resolve(undefined)
       const tokensTask = accessToken ? fetchTokens(accessToken) : Promise.resolve(undefined)
-      const [summaryResult, dailyResult, keyResult, statsResult, tokensResult] = await Promise.allSettled([
+      const usageTask = accessToken
+        ? fetchModelUsage(accessToken, dayString(start), dayString(end))
+        : Promise.resolve([] as any[])
+      const [summaryResult, dailyResult, keyResult, statsResult, tokensResult, usageResult] = await Promise.allSettled([
         fetchJSON(query(), {}, "Баланс"),
         fetchJSON(query({ start_date: dayString(start), end_date: dayString(end) }), {}, "Расход по дням"),
         fetchJSON(`${API_BASE}/api/usage/token`, { authorization: `Bearer ${apiKey}` }, "Ключ"),
         statsTask,
         tokensTask,
+        usageTask,
       ])
 
       const warnings: string[] = []
@@ -1186,8 +1245,29 @@ export default Plugin.define({
 
       const summary = summaryResult.status === "fulfilled" ? (summaryResult.value ?? {}) : {}
 
-      const daily = dailyResult.status === "fulfilled" ? dailyRows(dailyResult.value) : []
+      const dailyBase = dailyResult.status === "fulfilled" ? dailyRows(dailyResult.value) : []
       if (dailyResult.status === "rejected") warnings.push(reason(dailyResult))
+
+      const usageByDay = new Map<string, Map<string, number>>()
+      if (usageResult.status === "fulfilled") {
+        for (const row of modelUsageRows(usageResult.value)) {
+          let models = usageByDay.get(row.date)
+          if (!models) {
+            models = new Map()
+            usageByDay.set(row.date, models)
+          }
+          models.set(row.name, (models.get(row.name) ?? 0) + row.used)
+        }
+      } else if (accessToken) {
+        warnings.push(reason(usageResult))
+      }
+      const daily = dailyBase.map((day) => ({
+        ...day,
+        models: Array.from((usageByDay.get(day.date) ?? new Map<string, number>()).entries())
+          .map(([name, used]) => ({ name, used: round6(used) }))
+          .filter((item) => item.used > 0)
+          .sort((a, b) => b.used - a.used),
+      }))
 
       let keys = (Array.isArray(summary.keys) ? summary.keys : [])
         .map((item: any) => ({

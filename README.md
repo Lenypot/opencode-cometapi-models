@@ -87,7 +87,7 @@ To check an npm or Git source even while running a local copy, point the plugin 
 Настройки → **CometAPI баланс** (or `/cometapi-balance` from the command palette) shows:
 
 - account balance in USD, total spend and total request count;
-- daily spend for the last 7, 30 or 90 days, with a bar chart;
+- daily spend for the last 7, 30 or 90 days, with a bar chart: each bar stacks model colors and hover shows the day, total and per-model spend;
 - spend and remaining limit for each API key;
 - the current key: name, unlimited flag, expiry date and model limits;
 - optional month stats: spend, top-ups, requests, success rate and balance forecast.
